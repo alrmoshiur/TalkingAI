@@ -213,7 +213,7 @@ class PhoneSynth(context: Context) : Synth {
         )
 
         fun moodPitch(mood: String) = when (mood) {
-            "excited", "happy", "playful", "surprised" -> 0.04f
+            "excited", "happy", "laughing", "playful", "surprised" -> 0.04f
             "sad" -> -0.06f
             "shy", "love" -> 0.02f
             else -> 0f
@@ -283,7 +283,7 @@ class AzureSynth : Synth {
     private fun signed(v: Int) = if (v >= 0) "+$v" else "$v"
 
     private fun azureStyle(mood: String) = when (mood) {
-        "happy", "excited", "playful" -> "cheerful"
+        "happy", "laughing", "excited", "playful" -> "cheerful"
         "sad" -> "sad"
         "love", "shy" -> "friendly"
         else -> null

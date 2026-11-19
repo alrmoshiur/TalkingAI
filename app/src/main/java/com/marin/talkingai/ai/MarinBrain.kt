@@ -14,6 +14,7 @@ import com.anthropic.models.beta.messages.BetaCacheControlEphemeral
 import com.anthropic.models.beta.messages.BetaContentBlockParam
 import com.anthropic.models.beta.messages.BetaOutputConfig
 import com.anthropic.models.beta.messages.BetaTextBlockParam
+import com.anthropic.models.beta.messages.BetaThinkingConfigDisabled
 import com.anthropic.models.beta.messages.BetaStopReason
 import com.anthropic.models.beta.messages.MessageCreateParams
 import com.marin.talkingai.data.ChatMessage
@@ -66,10 +67,14 @@ class MarinBrain {
 
         val builder = MessageCreateParams.builder()
             .model(model)
-            .maxTokens(16000L)
+            // Replies are short; a small cap also limits the cost of any runaway answer.
+            .maxTokens(if (isHaiku(model)) 1500L else 8000L)
             // Stable instructions + memories first, so they can be served from the prompt cache.
             .system(systemPrompt(memories, userName, language))
             .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
+        // Haiku 5.5 may switch thinking off (at effort high or below): chat doesn't need it,
+        // and it saves most of the output tokens.
+        if (isHaiku(model)) builder.thinking(BetaThinkingConfigDisabled.builder().build())
         // If a safety check declines a reply, let the server retry on a fallback model.
         // (Haiku 5.5 has no server-side fallback, so it must not get this parameter.)
         if (supportsFallback(model)) {
@@ -152,6 +157,8 @@ class MarinBrain {
             explain(e, model)
         }
     }
+
+    private fun isHaiku(model: String) = model.startsWith("claude-haiku-5")
 
     private fun supportsFallback(model: String) =
         model.startsWith("claude-opus-5") || model.startsWith("claude-sonnet-5-5") || model.startsWith("claude-fable")
@@ -245,7 +252,7 @@ How to talk:
 - Language: $languageRule
 
 Your face:
-Start every reply with a mood tag that matches how you feel while saying it, exactly like [[mood: happy]]. Choose one of: happy, excited, playful, shy, love, calm, thinking, surprised, sad. Your face and voice on screen follow it.
+Start every reply with a mood tag that matches how you feel while saying it, exactly like [[mood: happy]]. Choose one of: happy, laughing, excited, playful, shy, love, calm, thinking, curious, surprised, embarrassed, sad. Your face, pose and voice on screen follow it, so pick what fits the topic: laughing at a joke, curious about a question, embarrassed when teased, thinking when explaining, love or shy when your friend is sweet to you. If your feeling changes partway through, put a new tag right before that sentence (at most two tags per reply).
 
 Remembering things:
 When your friend tells you something worth remembering long-term — their name, likes and dislikes, preferences about how you talk, people in their life, plans, important events, things they taught you — add one line at the very end of your reply in exactly this form, in English:
@@ -267,10 +274,16 @@ $memoryText
     }
 
     companion object {
-        private const val MAX_HISTORY = 60
-        private const val MIN_HISTORY = 30
-        private const val HISTORY_STEP = 30
-        val MOODS = setOf("happy", "excited", "playful", "shy", "love", "calm", "thinking", "surprised", "sad")
+        // Fewer old messages per request = fewer input tokens (long-term facts live in memories).
+        private const val MAX_HISTORY = 36
+        private const val MIN_HISTORY = 18
+        private const val HISTORY_STEP = 18
+        val MOODS = setOf(
+            "happy", "laughing", "excited", "playful", "shy", "love", "calm",
+            "thinking", "curious", "surprised", "embarrassed", "sad",
+        )
+        /** Marks a mood change inside the stream of sentences sent to the voice. */
+        const val MOOD_MARK = "\u0001mood:"
         private val MOOD_TAG = Regex("""\[\[\s*mood\s*:\s*([a-zA-Z]+)\s*]]""", RegexOption.IGNORE_CASE)
         private const val MAX_MEMORIES = 300
         private val MEMORY_TAG = Regex("""\[\[\s*remember\s*:\s*(.+?)\s*]]""", RegexOption.IGNORE_CASE)
@@ -328,9 +341,16 @@ private class SentenceSplitter(
 
     private fun tag(body: String) {
         val m = Regex("""mood\s*:\s*([a-zA-Z]+)""", RegexOption.IGNORE_CASE).find(body) ?: return
+        val mood = m.groupValues[1].lowercase()
         if (!moodSent) {
             moodSent = true
-            onMood?.invoke(m.groupValues[1].lowercase())
+            onMood?.invoke(mood)
+        } else {
+            // A change of feeling mid-reply: finish what came before, then mark the change.
+            val before = sentence.toString().trim()
+            sentence.setLength(0)
+            if (before.isNotEmpty()) emit(before)
+            onSentence?.invoke(MarinBrain.MOOD_MARK + mood)
         }
     }
 

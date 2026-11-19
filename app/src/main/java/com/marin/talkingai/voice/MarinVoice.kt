@@ -78,7 +78,10 @@ class MarinVoice(context: Context) {
 
     val isSpeaking: Boolean get() = job?.isActive == true
 
-    private class Item(val text: String, val bangla: Boolean, val clip: WavClip?)
+    private class Item(val text: String, val bangla: Boolean, val clip: WavClip?, val mood: String? = null)
+
+    /** Called on the main thread when the reply's mood changes while she talks. */
+    var onMood: ((String) -> Unit)? = null
 
     /** Speaks a whole reply. */
     fun speak(text: String, mood: String = "calm") {
@@ -112,6 +115,10 @@ class MarinVoice(context: Context) {
                 launch {
                     var i = 0
                     for (piece in input) {
+                        if (piece.startsWith(com.marin.talkingai.ai.MarinBrain.MOOD_MARK)) {
+                            items.send(Item("", false, null, piece.removePrefix(com.marin.talkingai.ai.MarinBrain.MOOD_MARK)))
+                            continue
+                        }
                         all.append(piece).append(' ')
                         for ((bangla, sentence) in splitByScript(cleanForSpeech(piece))) {
                             if (!useAzure && bangla && !warnedMissingBangla && phoneOk && phone.languageMissing(true)) {
@@ -128,6 +135,10 @@ class MarinVoice(context: Context) {
                 }
                 val noBangla = !useAzure && phoneOk && phone.languageMissing(true)
                 for (item in items) {
+                    if (item.mood != null) {
+                        withContext(Dispatchers.Main) { if (gen == generation) onMood?.invoke(item.mood) }
+                        continue
+                    }
                     // A phone engine without Bangla would "speak" silence: show the text instead.
                     if (item.bangla && noBangla && item.clip == null) {
                         unspoken.append(item.text).append(' ')

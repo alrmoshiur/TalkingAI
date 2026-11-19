@@ -50,6 +50,8 @@ class CloudEars {
         stop()
         finishNow = false
         job = scope.launch {
+            // Let the end of Marin's own voice fade out of the room first.
+            kotlinx.coroutines.delay(220)
             val pcm = try {
                 record()
             } catch (e: SecurityException) {
@@ -66,7 +68,9 @@ class CloudEars {
             }
             main { onPartial?.invoke("…") }
             try {
-                val text = transcribe(pcm, language)
+                // Try the chosen language first; if nothing matched, try the other one.
+                val other = if (language.startsWith("bn")) "en-US" else "bn-BD"
+                val text = transcribe(pcm, language) ?: transcribe(pcm, other)
                 if (!isActive) return@launch
                 if (text.isNullOrBlank()) main { onNothing?.invoke("silence") } else main { onResult?.invoke(text) }
             } catch (e: VoiceException) {
@@ -95,18 +99,21 @@ class CloudEars {
     private suspend fun record(): ShortArray? {
         val rate = SAMPLE_RATE
         val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val rec = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
-            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, max(minBuf * 2, 8192),
-        )
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
-            rec.release()
-            throw IllegalStateException("microphone busy")
+        fun open(source: Int): AudioRecord? {
+            val r = AudioRecord(source, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, max(minBuf * 2, 8192))
+            if (r.state == AudioRecord.STATE_INITIALIZED) return r
+            r.release()
+            return null
         }
+        // VOICE_RECOGNITION is tuned for speech; some phones only allow the plain MIC.
+        val rec = open(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            ?: open(MediaRecorder.AudioSource.MIC)
+            ?: throw IllegalStateException("microphone busy")
         val frame = ShortArray(rate / 50) // 20 ms
         val out = ShortArray(rate * MAX_SECONDS)
         var len = 0
-        var floor = 0.0
+        var floor = Double.MAX_VALUE
+        var peak = 0.0
         var frames = 0
         var speechFrames = 0
         var started = false
@@ -120,9 +127,11 @@ class CloudEars {
                 for (i in 0 until n) sum += frame[i].toDouble() * frame[i]
                 val rms = sqrt(sum / n)
                 frames++
-                // Learn the room's background noise during the first 300 ms.
-                if (frames <= 15) floor = if (frames == 1) rms else floor * 0.8 + rms * 0.2
-                val threshold = max(floor * 2.8, 450.0)
+                // Background noise = the quietest moments of the first 400 ms
+                // (robust even if the user starts talking straight away).
+                if (frames <= 20) floor = minOf(floor, max(rms, 20.0))
+                if (rms > peak) peak = rms
+                val threshold = max(floor * 2.4, 160.0)
                 val level = (rms / 4000.0).toFloat().coerceIn(0f, 1f)
                 if (frames % 2 == 0) ui.post { onLevel?.invoke(level) }
 
@@ -132,16 +141,18 @@ class CloudEars {
                 }
                 if (!started) {
                     speechFrames = if (rms > threshold) speechFrames + 1 else 0
-                    if (speechFrames >= 3) started = true
+                    if (speechFrames >= 2) started = true
                     // Keep only the last 0.5 s before speech starts.
                     val keep = rate / 2
                     if (!started && len > keep * 2) {
                         System.arraycopy(out, len - keep, out, 0, keep)
                         len = keep
                     }
-                    if (!started && frames > NO_SPEECH_FRAMES) return null
+                    if (!started && frames > NO_SPEECH_FRAMES) break
                 } else {
-                    quiet = if (rms < threshold * 0.8) quiet + 1 else 0
+                    // Done when it's been quiet (relative to how loud the speech was) for a moment.
+                    val quietLevel = max(threshold * 0.8, peak * 0.12)
+                    quiet = if (rms < quietLevel) quiet + 1 else 0
                     if (quiet >= END_SILENCE_FRAMES) break
                 }
                 if (finishNow || len >= out.size || !currentActive()) break
@@ -151,8 +162,21 @@ class CloudEars {
             rec.release()
             ui.post { onLevel?.invoke(0f) }
         }
-        if (!started && !finishNow) return null
-        return out.copyOf(len)
+        // Even if the start wasn't detected, send it when something loud enough was heard.
+        if (!started && !finishNow && peak < 300.0) return null
+        return normalise(out.copyOf(len), peak)
+    }
+
+    /** Boosts quiet recordings so the recogniser hears them clearly (max 8x). */
+    private fun normalise(pcm: ShortArray, peakRms: Double): ShortArray {
+        var maxAbs = 1
+        for (v in pcm) {
+            val a = kotlin.math.abs(v.toInt())
+            if (a > maxAbs) maxAbs = a
+        }
+        val gain = (20000.0 / maxAbs).coerceIn(1.0, 8.0)
+        if (gain < 1.2) return pcm
+        return ShortArray(pcm.size) { i -> (pcm[i] * gain).toInt().coerceIn(-32767, 32767).toShort() }
     }
 
     private suspend fun currentActive(): Boolean = kotlinx.coroutines.currentCoroutineContext().isActive
@@ -202,6 +226,6 @@ class CloudEars {
         const val SAMPLE_RATE = 16000
         private const val MAX_SECONDS = 25
         private const val NO_SPEECH_FRAMES = 400 // 8 s with nobody speaking
-        private const val END_SILENCE_FRAMES = 45 // 0.9 s pause = done talking
+        private const val END_SILENCE_FRAMES = 50 // 1 s pause = done talking
     }
 }

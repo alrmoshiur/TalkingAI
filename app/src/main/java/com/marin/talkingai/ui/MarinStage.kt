@@ -159,6 +159,8 @@ fun MarinStage(
         }
     }
     val anim = remember { Animator() }
+    val bank = remember { PoseBank(context) }
+    val director = remember { PoseDirector() }
     var frame by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) {
         while (true) withFrameNanos { frame = it }
@@ -173,7 +175,20 @@ fun MarinStage(
         anim.last = now
         anim.t += dt
         step(anim, dt, phase, mood, mouth(), micLevel())
-        drawMarin(a, anim, phase, mood)
+        director.update(anim.t, dt, phase, mood, bank)
+        if (director.justSwitched) anim.bounceV -= 45f
+        fun drawId(id: String, alpha: Float) {
+            val pose = if (id == PoseBank.BASE) null else bank.get(id)
+            if (pose != null) drawPose(pose, anim, mood, alpha) else drawMarin(a, anim, mood, alpha)
+        }
+        val prev = director.previous
+        if (prev != null && director.fade < 1f) {
+            drawId(prev, 1f)
+            drawId(director.current, director.fade)
+        } else {
+            drawId(director.current, 1f)
+        }
+        drawAtmosphere(anim, phase)
         drawEffects(anim, phase, mood, dt)
     }
 }
@@ -184,7 +199,7 @@ private fun step(an: Animator, dt: Float, phase: Phase, mood: String, m: Pair<Fl
 
     // Mood or phase changes trigger little reactions.
     if (phase != an.lastPhase) {
-        if (phase == Phase.SPEAKING && mood in setOf("happy", "excited", "playful", "love")) {
+        if (phase == Phase.SPEAKING && mood in setOf("happy", "laughing", "excited", "playful", "love")) {
             an.happyUntil = t + 1.1f
             an.bounceV = -90f
         }
@@ -204,7 +219,7 @@ private fun step(an: Animator, dt: Float, phase: Phase, mood: String, m: Pair<Fl
     an.mouthAlpha = an.approach(an.mouthAlpha, if (speaking) 1f else 0f, 14f, dt)
 
     // Happy "^ ^" eyes now and then on loud, cheerful moments.
-    if (speaking && open > 0.85f && t - an.lastPeak > 3.5f && mood in setOf("happy", "excited", "playful", "love")) {
+    if (speaking && open > 0.85f && t - an.lastPeak > 3.5f && mood in setOf("happy", "laughing", "excited", "playful", "love")) {
         an.lastPeak = t
         if (an.rnd.nextFloat() < 0.35f) an.happyUntil = t + 0.7f
     }
@@ -262,8 +277,8 @@ private fun step(an: Animator, dt: Float, phase: Phase, mood: String, m: Pair<Fl
 
     val blushTarget = when (mood) {
         "love" -> 0.6f
-        "shy" -> 0.55f
-        "happy", "excited", "playful" -> 0.3f
+        "shy", "embarrassed" -> 0.55f
+        "happy", "laughing", "excited", "playful" -> 0.3f
         else -> 0.14f
     }
     an.blush = an.approach(an.blush, blushTarget, 2f, dt)
@@ -282,7 +297,7 @@ private fun blinkCurve(x: Float): Float = when {
     else -> 0f
 }
 
-private fun DrawScope.drawMarin(a: StageArt, an: Animator, phase: Phase, mood: String) {
+private fun DrawScope.drawMarin(a: StageArt, an: Animator, mood: String, am: Float) {
     val t = an.t
     val cw = size.width
     val ch = size.height
@@ -301,19 +316,19 @@ private fun DrawScope.drawMarin(a: StageArt, an: Animator, phase: Phase, mood: S
         rotate(sway, bottom)
         scale(1f, breath, bottom)
     }) {
-        drawImage(a.base)
+        drawImage(a.base, alpha = am)
         withTransform({
             rotate(an.tilt, Rig.NECK)
             translate(0f, an.nod)
         }) {
-            drawImage(a.head, Rig.HEAD_TOP_LEFT)
+            drawImage(a.head, Rig.HEAD_TOP_LEFT, alpha = am)
 
             // Cheek blush.
             val pulse = 0.04f * sin(t * 2.1f)
             for (c in listOf(Rig.CHEEK_L, Rig.CHEEK_R)) {
                 drawCircle(
                     Brush.radialGradient(
-                        listOf(Color(0xFFFF6F8E).copy(alpha = (an.blush + pulse).coerceIn(0f, 0.8f)), Color.Transparent),
+                        listOf(Color(0xFFFF6F8E).copy(alpha = (an.blush + pulse).coerceIn(0f, 0.8f) * am), Color.Transparent),
                         center = c, radius = 62f,
                     ),
                     radius = 62f, center = c,
@@ -322,16 +337,66 @@ private fun DrawScope.drawMarin(a: StageArt, an: Animator, phase: Phase, mood: S
 
             // Mouth that follows her voice.
             if (an.mouthAlpha > 0.01f) {
-                drawImage(a.mouthClean, Rig.MOUTH_CLEAN_TOP_LEFT, alpha = an.mouthAlpha)
-                drawMouth(an.mouthOpen, an.mouthWide, an.mouthAlpha, mood)
+                drawImage(a.mouthClean, Rig.MOUTH_CLEAN_TOP_LEFT, alpha = an.mouthAlpha * am)
+                drawMouth(an.mouthOpen, an.mouthWide, an.mouthAlpha * am, mood)
             }
 
             // Eyes: blink and happy eyes.
-            if (an.happyEyes > 0.02f) drawImage(a.eyesHappy, Rig.EYES_TOP_LEFT, alpha = an.happyEyes.coerceIn(0f, 1f))
+            if (an.happyEyes > 0.02f) drawImage(a.eyesHappy, Rig.EYES_TOP_LEFT, alpha = an.happyEyes.coerceIn(0f, 1f) * am)
             val closed = an.eyesClosed.coerceIn(0f, 1f) * (1f - an.happyEyes)
-            if (closed > 0.02f) drawImage(a.eyesClosed, Rig.EYES_TOP_LEFT, alpha = closed)
+            if (closed > 0.02f) drawImage(a.eyesClosed, Rig.EYES_TOP_LEFT, alpha = closed * am)
         }
     }
+}
+
+/** One of the expression poses, with blinking and a mouth that follows her voice. */
+private fun DrawScope.drawPose(p: PoseArt, an: Animator, mood: String, am: Float) {
+    val sp = p.spec
+    val t = an.t
+    val cw = size.width
+    val ch = size.height
+    val s = max(cw / sp.w, ch / sp.h) * max(1f, an.zoom)
+    val ox = safeClamp(cw / 2f - sp.faceX * s, cw - sp.w * s, 0f)
+    val oy = safeClamp(ch * 0.36f - sp.faceY * s, ch - sp.h * s, 0f)
+    val sway = sin(t * 0.55f) * 0.35f + sin(t * 0.23f) * 0.2f
+    val breath = 1f + 0.0055f * sin(t * 1.55f)
+    val bottom = Offset(sp.w / 2f, sp.h)
+    val neck = Offset(sp.faceX, sp.faceY + sp.h * 0.2f)
+
+    withTransform({
+        translate(ox, oy + an.bounce * s)
+        scale(s, s, Offset.Zero)
+        rotate(sway, bottom)
+        rotate(an.tilt * 0.6f, neck)
+        translate(0f, an.nod * 0.5f)
+        scale(1f, breath, bottom)
+    }) {
+        drawImage(p.image, alpha = am)
+        val ma = an.mouthAlpha * am
+        if (ma > 0.01f && p.clean != null) {
+            drawImage(p.clean, Offset(sp.cleanX, sp.cleanY), alpha = ma)
+            val cut = p.cut
+            if (sp.squash && cut != null) {
+                // Her own drawn mouth, opened and closed with the voice.
+                val f = 0.16f + 0.84f * an.mouthOpen
+                withTransform({ scale(1f + 0.08f * (an.mouthWide - 0.4f), f, Offset(sp.mouthX, sp.mouthTop)) }) {
+                    drawImage(cut, Offset(sp.cutX, sp.cutY), alpha = ma)
+                }
+            } else {
+                drawMouth(an.mouthOpen, an.mouthWide, ma, mood, Offset(sp.mouthX, sp.mouthY), sp.mouthRot, sp.mouthScale)
+            }
+        }
+        val blink = p.blink
+        val closed = an.eyesClosed.coerceIn(0f, 1f)
+        if (blink != null && closed > 0.02f) drawImage(blink, Offset(sp.blinkX, sp.blinkY), alpha = closed * am)
+    }
+}
+
+/** Light, colour and vignette over whichever pose is showing. */
+private fun DrawScope.drawAtmosphere(an: Animator, phase: Phase) {
+    val t = an.t
+    val cw = size.width
+    val ch = size.height
 
     // Warm candle light that flickers softly.
     val flicker = 0.5f + 0.25f * sin(t * 7.3f) + 0.15f * sin(t * 13.1f + 1f) + 0.1f * sin(t * 3.1f)
@@ -361,11 +426,20 @@ private fun DrawScope.drawMarin(a: StageArt, an: Animator, phase: Phase, mood: S
 }
 
 /** Anime-style mouth drawn at the lips' position, shaped by the sound. */
-private fun DrawScope.drawMouth(open: Float, wide: Float, alpha: Float, mood: String) {
+private fun DrawScope.drawMouth(
+    open: Float,
+    wide: Float,
+    alpha: Float,
+    mood: String,
+    at: Offset = Rig.MOUTH,
+    rot: Float = Rig.MOUTH_ROT,
+    scale: Float = 1f,
+) {
     val outline = Color(0xFF3E1A1C)
     withTransform({
-        translate(Rig.MOUTH.x, Rig.MOUTH.y)
-        rotate(Rig.MOUTH_ROT, Offset.Zero)
+        translate(at.x, at.y)
+        rotate(rot, Offset.Zero)
+        scale(scale, scale, Offset.Zero)
     }) {
         if (open < 0.07f) {
             val smile = if (mood in setOf("happy", "excited", "playful", "love", "shy")) 4.5f else 2.5f

@@ -102,6 +102,8 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
             if (!speaking) stoppedByUser = false
         }
         voice.onSentence = { subtitle = it }
+        // Mood changes inside a reply arrive in step with her voice.
+        voice.onMood = { m -> mood = m }
         voice.onVoiceError = { showNotice(it, 7000) }
         // If she couldn't speak at all, at least show what she said.
         voice.onUnspoken = { text -> showNotice("মারিন: $text", 12000) }
@@ -288,6 +290,11 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         val onSentenceCb: (String) -> Unit = { sentence ->
             ui.post {
                 if (myId == requestId) {
+                    val moodMark = sentence.startsWith(com.marin.talkingai.ai.MarinBrain.MOOD_MARK)
+                    if (moodMark && stream == null) {
+                        mood = sentence.removePrefix(com.marin.talkingai.ai.MarinBrain.MOOD_MARK)
+                        return@post
+                    }
                     if (stream == null) {
                         warnIfMuted()
                         stoppedByUser = false
