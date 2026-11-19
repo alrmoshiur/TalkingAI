@@ -410,18 +410,19 @@ private fun DrawScope.drawPose(p: PoseArt, an: Animator, mood: String, am: Float
  * the artist's mouth shape and just opens with each syllable.
  */
 private fun DrawScope.drawInnerMouth(open: Float, wide: Float, alpha: Float, at: Offset, rot: Float, smileW: Float) {
-    val w = smileW * (0.40f + 0.14f * wide) * (0.85f + 0.15f * open)
-    val h = smileW * 0.40f * open * (1f - 0.35f * wide)
+    val w = smileW * (0.46f + 0.12f * wide) * (0.85f + 0.15f * open)
+    val h = smileW * 0.30f * open * (1f - 0.3f * wide)
     if (h < 1.2f) return
     withTransform({
         translate(at.x, at.y)
         rotate(rot, Offset.Zero)
     }) {
-        val top = -h * 0.12f
+        // Opens downward from her lip line.
+        val top = 0.5f
         val shape = Path().apply {
             moveTo(-w / 2, top)
-            cubicTo(-w * 0.2f, top - h * 0.08f, w * 0.2f, top - h * 0.08f, w / 2, top)
-            cubicTo(w * 0.42f, top + h * 1.1f, -w * 0.42f, top + h * 1.1f, -w / 2, top)
+            cubicTo(-w * 0.2f, top + h * 0.05f, w * 0.2f, top + h * 0.05f, w / 2, top)
+            cubicTo(w * 0.42f, top + h * 1.25f, -w * 0.42f, top + h * 1.25f, -w / 2, top)
             close()
         }
         drawPath(shape, Color(0xFF5E2129), alpha = alpha)

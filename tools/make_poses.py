@@ -161,8 +161,23 @@ for char, poses in CHARACTERS.items():
     if p["mouth"] and p["mouth"][5] == "draw":
         # Keep her own drawn smile; the app opens a small mouth inside it while she talks.
         cx, cy, rx, ry, rot, mode, top = p["mouth"]
-        entry["mouth"] = (sc(cx), sc(cy), rot, mode, 0.0)
-        entry["mouthW"] = sc(rx) * 2
+        # Find the drawn smile line itself (dark pixels) near the measured spot,
+        # so the opening sits exactly on her lips.
+        x0, x1 = int(sc(cx - rx * 1.6)), int(sc(cx + rx * 1.6))
+        y0, y1 = int(sc(cy - max(ry, 10) * 2.2)), int(sc(cy + max(ry, 10) * 2.2))
+        win = arr[y0:y1, x0:x1].astype(float) / 255
+        dark = win.max(-1) < 0.42
+        ys, xs = np.nonzero(dark)
+        if len(xs) > 15:
+            lx0, lx1 = np.percentile(xs, 3), np.percentile(xs, 97)
+            mid = (lx0 + lx1) / 2
+            near = np.abs(xs - mid) < (lx1 - lx0) * 0.2
+            my = np.median(ys[near]) if near.any() else np.median(ys)
+            mcx, mcy, mw = x0 + mid, y0 + my, (lx1 - lx0)
+        else:
+            mcx, mcy, mw = sc(cx), sc(cy), sc(rx) * 2
+        entry["mouth"] = (mcx, mcy, rot, mode, 0.0)
+        entry["mouthW"] = min(mw, 140.0)
     elif p["mouth"]:
         cx, cy, rx, ry, rot, mode, top = p["mouth"]
         pts = ellipse_pts(sc(cx), sc(cy), sc(rx) * 1.15, sc(ry) * 1.25, rot)
