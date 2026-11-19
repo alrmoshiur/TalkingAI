@@ -63,9 +63,11 @@ class MarinBrain {
             // Stable instructions + memories first, so they can be served from the prompt cache.
             .system(systemPrompt(memories, userName, language))
             .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
-            // If a safety check declines a reply, let the server retry on a fallback model.
-            .addBeta("server-side-fallback-2026-07-01")
-            .fallbacksDefault()
+        // If a safety check declines a reply, let the server retry on a fallback model.
+        // (Haiku 5.5 has no server-side fallback, so it must not get this parameter.)
+        if (supportsFallback(model)) {
+            builder.addBeta("server-side-fallback-2026-07-01").fallbacksDefault()
+        }
 
         val turns = apiTurns(history)
         turns.forEachIndexed { i, (fromUser, text) ->
@@ -92,26 +94,8 @@ class MarinBrain {
 
         val response = try {
             clientFor(apiKey).beta().messages().create(builder.build())
-        } catch (e: UnauthorizedException) {
-            throw MarinException("API key কাজ করছে না। Settings-এ সঠিক key দিন।\nThe API key was rejected — please check it in Settings.")
-        } catch (e: PermissionDeniedException) {
-            throw MarinException("এই API key দিয়ে অনুমতি নেই।\nThis API key doesn't have permission for this model.")
-        } catch (e: NotFoundException) {
-            throw MarinException("Model পাওয়া যায়নি ($model)। Settings থেকে অন্য model বেছে নিন।\nModel not found — pick another one in Settings.")
-        } catch (e: RateLimitException) {
-            throw MarinException("একটু বেশি দ্রুত কথা হচ্ছে! কিছুক্ষণ পর আবার চেষ্টা করুন।\nToo many requests — please wait a moment and try again.")
-        } catch (e: OverloadedException) {
-            throw MarinException("সার্ভার এখন ব্যস্ত, একটু পর আবার চেষ্টা করুন।\nThe server is busy — try again in a little while.")
-        } catch (e: BadRequestException) {
-            val msg = e.apiMessage().orElse(e.message ?: "")
-            if (msg.contains("credit", ignoreCase = true)) {
-                throw MarinException("Anthropic account-এ credit শেষ। console.anthropic.com-এ credit যোগ করুন।\nYour Anthropic account is out of credit.")
-            }
-            throw MarinException("Request error: $msg")
-        } catch (e: AnthropicServiceException) {
-            throw MarinException("সার্ভারে সমস্যা (${e.statusCode()})। আবার চেষ্টা করুন।\nServer error — please try again.")
-        } catch (e: AnthropicIoException) {
-            throw MarinException("ইন্টারনেট সংযোগ নেই বা দুর্বল।\nCan't reach the internet — check your connection.")
+        } catch (e: Exception) {
+            throw MarinException(explain(e, model))
         }
 
         if (response.stopReason().orElse(null) == BetaStopReason.REFUSAL) {
@@ -123,6 +107,56 @@ class MarinBrain {
             .joinToString("\n")
             .trim()
         return parse(raw)
+    }
+
+    /** Sends a tiny request to check the key; returns null when it works, else what is wrong. */
+    fun testKey(apiKey: String, model: String): String? {
+        if (apiKey.isBlank()) return "Key খালি · The key is empty."
+        if (!apiKey.startsWith("sk-ant-")) return "এটা Claude API key মনে হচ্ছে না (sk-ant- দিয়ে শুরু হয়) · This doesn't look like a Claude key (it starts with sk-ant-)."
+        return try {
+            val params = MessageCreateParams.builder()
+                .model(model)
+                .maxTokens(256L)
+                .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
+                .addUserMessage("Say hi in one word.")
+                .build()
+            clientFor(apiKey).beta().messages().create(params)
+            null
+        } catch (e: Exception) {
+            explain(e, model)
+        }
+    }
+
+    private fun supportsFallback(model: String) =
+        model.startsWith("claude-opus-5") || model.startsWith("claude-sonnet-5-5") || model.startsWith("claude-fable")
+
+    /** Plain-language explanation of an API error, in Bangla and English, with the server's own words. */
+    private fun explain(e: Exception, model: String): String {
+        val detail = (e as? AnthropicServiceException)?.apiMessage()?.orElse(null) ?: e.message ?: ""
+        val tail = if (detail.isNotBlank()) "\n($detail)" else ""
+        return when (e) {
+            is UnauthorizedException ->
+                "API key ঠিক নেই। পুরো key আবার কপি করে পেস্ট করুন, অথবা নতুন key তৈরি করুন।\nThe API key was rejected — copy the whole key again or create a new one.$tail"
+            is PermissionDeniedException ->
+                "এই key দিয়ে অনুমতি নেই (account/region/workspace)।\nThis key isn't allowed to do this (account, region or workspace).$tail"
+            is NotFoundException ->
+                "এই model ($model) আপনার account-এ নেই। Settings থেকে অন্য model বেছে নিন।\nThis model isn't available to your account — pick another one.$tail"
+            is RateLimitException ->
+                "একটু বেশি দ্রুত! কিছুক্ষণ পর আবার চেষ্টা করুন।\nToo many requests — wait a moment and try again.$tail"
+            is OverloadedException ->
+                "সার্ভার এখন ব্যস্ত, একটু পর আবার চেষ্টা করুন।\nThe server is busy — try again shortly.$tail"
+            is BadRequestException ->
+                if (detail.contains("credit", ignoreCase = true) || detail.contains("billing", ignoreCase = true)) {
+                    "Account-এ credit নেই। console.anthropic.com → Billing-এ গিয়ে credit কিনুন (কমপক্ষে \$5)।\nYour account has no credit — buy credit in Console → Billing.$tail"
+                } else {
+                    "Request error.$tail"
+                }
+            is AnthropicServiceException ->
+                "সার্ভারে সমস্যা (${e.statusCode()})। আবার চেষ্টা করুন।\nServer error — please try again.$tail"
+            is AnthropicIoException ->
+                "ইন্টারনেট সংযোগ নেই বা দুর্বল।\nCan't reach the internet — check your connection."
+            else -> "সমস্যা হয়েছে · Something went wrong.$tail"
+        }
     }
 
     /** Recent history as strictly alternating turns that start with the user. */

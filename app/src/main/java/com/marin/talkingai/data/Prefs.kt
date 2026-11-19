@@ -33,9 +33,16 @@ class Prefs(context: Context) {
     private fun str(key: String, def: String = "") = sp.getString(key, def) ?: def
     private fun put(key: String, v: String) = sp.edit().putString(key, v.trim()).apply()
 
+    init {
+        // v2: the cheapest model (Haiku) became the default, as the user asked.
+        if (sp.getInt("schema", 1) < 2) {
+            sp.edit().putString("model", DEFAULT_MODEL).putInt("schema", 2).apply()
+        }
+    }
+
     var apiKey: String
         get() = str("api_key")
-        set(v) = put("api_key", v)
+        set(v) = put("api_key", cleanKey(v))
 
     var userName: String
         get() = str("user_name")
@@ -111,12 +118,23 @@ class Prefs(context: Context) {
         }
 
     companion object {
-        const val DEFAULT_MODEL = "claude-opus-5-5"
+        const val DEFAULT_MODEL = "claude-haiku-5-5"
+
+        private val KEY_PATTERN = Regex("sk-ant-[A-Za-z0-9_-]+")
+
+        /**
+         * Pulls the key out of whatever was pasted (for example the whole cURL
+         * command from the Console) and drops spaces / line breaks.
+         */
+        fun cleanKey(raw: String): String {
+            val joined = raw.replace(Regex("[\\s\\u200B-\\u200D\\uFEFF]+"), "")
+            return KEY_PATTERN.find(joined)?.value ?: joined.trim('"', '\'', '`')
+        }
 
         val MODELS = listOf(
-            ModelChoice("claude-opus-5-5", "Claude Opus 5.5 — smartest", "≈ 300–600 replies per \$5"),
+            ModelChoice("claude-haiku-5-5", "Claude Haiku 5.5 — cheapest (recommended)", "≈ 10,000+ replies per \$5"),
             ModelChoice("claude-sonnet-5-5", "Claude Sonnet 5.5 — balanced", "≈ 600–1,000 replies per \$5"),
-            ModelChoice("claude-haiku-5-5", "Claude Haiku 5.5 — cheapest", "≈ 10,000+ replies per \$5"),
+            ModelChoice("claude-opus-5-5", "Claude Opus 5.5 — smartest", "≈ 300–600 replies per \$5"),
         )
 
         /** Microsoft Azure neural voices (name to label). */

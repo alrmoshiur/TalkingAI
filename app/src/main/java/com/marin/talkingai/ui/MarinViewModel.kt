@@ -273,7 +273,24 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- settings ----------
 
+    /** null = not tested, "" = testing, "ok" = works, anything else = the problem. */
+    var keyTest by mutableStateOf<String?>(null)
+        private set
+
+    fun testApiKey() {
+        apiKey = Prefs.cleanKey(apiKey)
+        keyTest = ""
+        val key = apiKey
+        val m = model
+        viewModelScope.launch {
+            val problem = withContext(Dispatchers.IO) { brain.testKey(key, m) }
+            keyTest = problem ?: "ok"
+            if (problem == null) saveSettings()
+        }
+    }
+
     fun saveSettings() {
+        apiKey = Prefs.cleanKey(apiKey)
         prefs.apiKey = apiKey
         prefs.userName = userName
         prefs.replyLanguage = replyLanguage

@@ -45,6 +45,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -59,6 +61,7 @@ import com.marin.talkingai.data.VoiceEngine
 @Composable
 fun SettingsScreen(vm: MarinViewModel) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val back = {
         vm.saveSettings()
         vm.screen = Screen.HOME
@@ -73,8 +76,23 @@ fun SettingsScreen(vm: MarinViewModel) {
         ) {
             Section("Claude API key (Marin's brain)") {
                 SecretField(vm.apiKey, { vm.apiKey = it }, "sk-ant-…")
-                Hint("console.anthropic.com থেকে API key তৈরি করে এখানে পেস্ট করুন। Key শুধু আপনার ফোনেই থাকে।\nCreate a key at console.anthropic.com and paste it here. It stays on your phone.")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = {
+                        clipboard.getText()?.text?.let { vm.apiKey = Prefs.cleanKey(it) }
+                    }) { Text("Paste / পেস্ট") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = { vm.testApiKey() }, enabled = vm.keyTest != "") {
+                        Text(if (vm.keyTest == "") "Testing…" else "Test key / পরীক্ষা")
+                    }
+                }
+                when (val r = vm.keyTest) {
+                    null, "" -> {}
+                    "ok" -> Text("✓ Key কাজ করছে! Saved. · The key works!", color = Color(0xFF8BE39A), fontWeight = FontWeight.Bold)
+                    else -> Text(r, color = Color(0xFFFFA4A4), fontSize = 13.sp, lineHeight = 18.sp)
+                }
+                Hint("console.anthropic.com → API Keys → Create Key। শুধু key-টা কপি করুন (sk-ant- দিয়ে শুরু)। পুরো cURL কপি করলেও চলবে — অ্যাপ নিজেই key বের করে নেবে। Key শুধু আপনার ফোনেই থাকে।\nCopy the key (it starts with sk-ant-). Pasting the whole cURL command also works. The key stays on your phone.")
                 TextButton(onClick = { open("https://console.anthropic.com/settings/keys") }) { Text("Get a Claude API key →") }
+                TextButton(onClick = { open("https://console.anthropic.com/settings/billing") }) { Text("Add credit (Billing) →") }
             }
 
             Section("AI model · খরচ / cost") {
