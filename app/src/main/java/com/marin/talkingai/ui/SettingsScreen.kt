@@ -129,54 +129,60 @@ fun SettingsScreen(vm: MarinViewModel) {
                 }
             }
 
-            Section("Voice / কণ্ঠ") {
-                RadioRow("Phone voice (free) · ফোনের কণ্ঠ", vm.voiceEngine == VoiceEngine.PHONE) { vm.voiceEngine = VoiceEngine.PHONE }
-                RadioRow("Azure neural voice — most beautiful Bangla ✨", vm.voiceEngine == VoiceEngine.AZURE) { vm.voiceEngine = VoiceEngine.AZURE }
-
-                if (vm.voiceEngine == VoiceEngine.AZURE) {
-                    Hint("Microsoft Azure-এর 'Nabanita' কণ্ঠ সবচেয়ে স্বাভাবিক ও মিষ্টি বাংলা বলে। Azure-এর Free (F0) Speech resource-এ প্রতি মাসে ৫ লাখ অক্ষর ফ্রি। portal.azure.com → Create 'Speech service' → Keys and Endpoint থেকে Key আর Region কপি করুন।\nAzure's free tier gives 500,000 characters a month. Create a Speech service, then copy its Key and Region here.")
-                    SecretField(vm.azureKey, { vm.azureKey = it }, "Azure Speech key")
-                    OutlinedTextField(
-                        value = vm.azureRegion,
-                        onValueChange = { vm.azureRegion = it },
-                        label = { Text("Region (e.g. southeastasia, eastus)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    TextButton(onClick = { open("https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices") }) {
-                        Text("Create a free Azure Speech key →")
-                    }
-                    Picker(
-                        "Bangla voice",
-                        Prefs.AZURE_BANGLA,
-                        vm.azureBanglaVoice,
-                        { vm.azureBanglaVoice = it },
-                        { vm.testVoice(true) },
-                    )
-                    Picker(
-                        "English voice",
-                        Prefs.AZURE_ENGLISH,
-                        vm.azureEnglishVoice,
-                        { vm.azureEnglishVoice = it },
-                        { vm.testVoice(false) },
-                    )
-                } else {
-                    val bn = vm.voice.phone.voicesFor(true).map { it.name }
-                    val en = vm.voice.phone.voicesFor(false).map { it.name }
-                    Picker("Bangla voice / বাংলা কণ্ঠ", listOf("" to "Auto (best female voice)") + bn.mapIndexed { i, n -> n to "${i + 1}. $n" }, vm.banglaVoice, { vm.banglaVoice = it }, { vm.testVoice(true) })
-                    Picker("English voice", listOf("" to "Auto (best female voice)") + en.mapIndexed { i, n -> n to "${i + 1}. $n" }, vm.englishVoice, { vm.englishVoice = it }, { vm.testVoice(false) })
-                    if (vm.voice.phone.isReady && bn.isEmpty()) {
-                        Hint("এই ফোনে বাংলা কণ্ঠ নেই। নিচের বোতাম চেপে Google Text-to-Speech-এ 'বাংলা (বাংলাদেশ)' ডাউনলোড করুন।\nNo Bangla voice on this phone — download 'Bangla (Bangladesh)' in Google Text-to-Speech.")
-                    }
-                    OutlinedButton(onClick = {
-                        try {
-                            context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
-                        } catch (e: Exception) {
-                            open("market://details?id=com.google.android.tts")
-                        }
-                    }) { Text("Download more phone voices") }
+            Section("Azure Speech — সুন্দর কণ্ঠ ও শোনা (সব ফোনে কাজ করে)") {
+                Hint("মারিনের মিষ্টি বাংলা কণ্ঠ (Nabanita) আর আপনার কথা বোঝা — দুটোই Microsoft Azure দিয়ে হয়, ফোনে Google সার্ভিস না থাকলেও। Free (F0) প্ল্যানে প্রতি মাসে ৫ লাখ অক্ষর কণ্ঠ + ৫ ঘণ্টা শোনা ফ্রি।\n\nকীভাবে: portal.azure.com → Create a resource → 'Speech' → Pricing tier: Free F0 → Create → 'Keys and Endpoint' থেকে KEY 1 আর Location/Region কপি করুন।")
+                SecretField(vm.azureKey, { vm.azureKey = it.trim() }, "Azure Speech KEY 1")
+                OutlinedTextField(
+                    value = vm.azureRegion,
+                    onValueChange = { vm.azureRegion = it.trim().lowercase().replace(" ", "") },
+                    label = { Text("Region / Location (e.g. southeastasia, eastus, centralindia)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(onClick = { open("https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices") }) {
+                    Text("Create a free Azure Speech key →")
                 }
+                if (vm.azureKey.isNotBlank()) {
+                    Text("✓ Azure চালু — কণ্ঠ ও শোনা দুটোই Azure দিয়ে হবে", color = Color(0xFF8BE39A), fontSize = 13.sp)
+                }
+                Picker(
+                    "Bangla voice",
+                    Prefs.AZURE_BANGLA,
+                    vm.azureBanglaVoice,
+                    { vm.azureBanglaVoice = it },
+                    { vm.testVoice(true) },
+                )
+                Picker(
+                    "English voice",
+                    Prefs.AZURE_ENGLISH,
+                    vm.azureEnglishVoice,
+                    { vm.azureEnglishVoice = it },
+                    { vm.testVoice(false) },
+                )
+            }
 
+            Section("Phone voice (Azure key না থাকলে)") {
+                if (vm.voice.phone.engineName == null) {
+                    Hint("এই ফোনে Google-এর কণ্ঠ ইঞ্জিন নেই। Play Store থেকে 'Speech Recognition & Synthesis from Google' ইনস্টল করুন, অথবা উপরে Azure key দিন।\nNo Google voice engine on this phone — install it from Play Store or use Azure.")
+                    TextButton(onClick = { open("market://details?id=com.google.android.tts") }) { Text("Install Google voice engine →") }
+                }
+                val bn = vm.voice.phone.voicesFor(true).map { it.name }
+                val en = vm.voice.phone.voicesFor(false).map { it.name }
+                Picker("Bangla voice / বাংলা কণ্ঠ", listOf("" to "Auto (best female voice)") + bn.mapIndexed { i, n -> n to "${i + 1}. $n" }, vm.banglaVoice, { vm.banglaVoice = it }, { vm.testVoice(true) })
+                Picker("English voice", listOf("" to "Auto (best female voice)") + en.mapIndexed { i, n -> n to "${i + 1}. $n" }, vm.englishVoice, { vm.englishVoice = it }, { vm.testVoice(false) })
+                if (vm.voice.phone.isReady && bn.isEmpty()) {
+                    Hint("এই ফোনে বাংলা কণ্ঠ নেই। নিচের বোতাম চেপে 'বাংলা (বাংলাদেশ)' ডাউনলোড করুন, অথবা Azure ব্যবহার করুন।")
+                }
+                OutlinedButton(onClick = {
+                    try {
+                        context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
+                    } catch (e: Exception) {
+                        open("market://details?id=com.google.android.tts")
+                    }
+                }) { Text("Download more phone voices") }
+            }
+
+            Section("Voice style") {
                 Text("Pitch (sweetness): ${"%.2f".format(vm.pitch)}", fontSize = 14.sp)
                 Slider(value = vm.pitch, onValueChange = { vm.pitch = it }, valueRange = 0.8f..1.5f)
                 Text("Speed: ${"%.2f".format(vm.speechRate)}", fontSize = 14.sp)

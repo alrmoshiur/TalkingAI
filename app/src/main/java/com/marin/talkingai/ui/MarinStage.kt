@@ -251,7 +251,8 @@ private fun step(an: Animator, dt: Float, phase: Phase, mood: String, m: Pair<Fl
     an.bounce += an.bounceV * dt
 
     // Camera: slow drift, leans in when she listens or talks.
-    val zoomTarget = 1f + 0.012f * sin(t * 0.11f) + when (phase) {
+    // Never below 1: the picture must always cover the whole screen.
+    val zoomTarget = 1f + 0.006f * (1f + sin(t * 0.11f)) + when (phase) {
         Phase.LISTENING -> 0.035f
         Phase.SPEAKING -> 0.02f
         Phase.THINKING -> 0.01f
@@ -269,6 +270,9 @@ private fun step(an: Animator, dt: Float, phase: Phase, mood: String, m: Pair<Fl
     an.tint = an.approach(an.tint, if (mood == "sad") 1f else 0f, 1.5f, dt)
 }
 
+private fun safeClamp(v: Float, lo: Float, hi: Float): Float =
+    if (lo > hi) (lo + hi) / 2f else v.coerceIn(lo, hi)
+
 /** 0 → 1 → 0 over ~0.17 s. */
 private fun blinkCurve(x: Float): Float = when {
     x < 0f -> 0f
@@ -282,10 +286,11 @@ private fun DrawScope.drawMarin(a: StageArt, an: Animator, phase: Phase, mood: S
     val t = an.t
     val cw = size.width
     val ch = size.height
-    val s = max(cw / Rig.W, ch / Rig.H) * an.zoom
-    // Keep her face centred horizontally and in the upper third of the screen.
-    val ox = (cw / 2f - Rig.FACE_X * s).coerceIn(cw - Rig.W * s, 0f)
-    val oy = (ch * 0.34f - Rig.FACE_Y * s).coerceIn(ch - Rig.H * s, 0f)
+    val s = max(cw / Rig.W, ch / Rig.H) * max(1f, an.zoom)
+    // Keep her face centred horizontally and in the upper third of the screen
+    // (safe clamping: the allowed range can never be empty).
+    val ox = safeClamp(cw / 2f - Rig.FACE_X * s, cw - Rig.W * s, 0f)
+    val oy = safeClamp(ch * 0.34f - Rig.FACE_Y * s, ch - Rig.H * s, 0f)
     val sway = sin(t * 0.55f) * 0.35f + sin(t * 0.23f) * 0.2f
     val breath = 1f + 0.0055f * sin(t * 1.55f)
     val bottom = Offset(Rig.W / 2f, Rig.H)

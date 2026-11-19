@@ -59,6 +59,8 @@ class MarinBrain {
         userName: String,
         language: ReplyLanguage,
         firstMetAt: Long,
+        onMood: ((String) -> Unit)? = null,
+        onSentence: ((String) -> Unit)? = null,
     ): MarinReply {
         if (apiKey.isBlank()) throw MarinException("API key নেই। Settings-এ গিয়ে Claude API key দিন।\nNo API key yet — add it in Settings.")
 
@@ -97,21 +99,40 @@ class MarinBrain {
         // Things that change every turn go last so they never break the cache.
         builder.addSystemMessage(momentNote(firstMetAt))
 
-        val response = try {
-            clientFor(apiKey).beta().messages().create(builder.build())
+        // Stream the answer so she can start speaking on the first sentence.
+        val raw = StringBuilder()
+        val splitter = SentenceSplitter(onMood, onSentence)
+        var refused = false
+        try {
+            val stream = clientFor(apiKey).beta().messages().createStreaming(builder.build())
+            try {
+                stream.stream().forEach { event ->
+                    event.contentBlockDelta().ifPresent { d ->
+                        d.delta().text().ifPresent { t ->
+                            raw.append(t.text())
+                            splitter.feed(t.text())
+                        }
+                    }
+                    event.messageDelta().ifPresent { m ->
+                        if (m.delta().stopReason().orElse(null) == BetaStopReason.REFUSAL) refused = true
+                    }
+                }
+            } finally {
+                stream.close()
+            }
         } catch (e: Exception) {
-            throw MarinException(explain(e, model))
+            // If part of the answer already arrived, keep it; otherwise explain the problem.
+            if (raw.isBlank()) throw MarinException(explain(e, model))
         }
 
-        if (response.stopReason().orElse(null) == BetaStopReason.REFUSAL) {
-            return MarinReply("উম্… এটা নিয়ে আমি কথা বলতে পারব না। চলো অন্য কিছু নিয়ে গল্প করি! Hmm, I can't talk about that one — let's chat about something else!", "shy", emptyList())
+        if (refused && raw.isBlank()) {
+            val msg = "উম্… এটা নিয়ে আমি কথা বলতে পারব না। চলো অন্য কিছু নিয়ে গল্প করি!"
+            onMood?.invoke("shy")
+            onSentence?.invoke(msg)
+            return MarinReply(msg, "shy", emptyList())
         }
-
-        val raw = response.content()
-            .mapNotNull { block -> block.text().orElse(null)?.text() }
-            .joinToString("\n")
-            .trim()
-        return parse(raw)
+        splitter.flush()
+        return parse(raw.toString().trim())
     }
 
     /** Sends a tiny request to check the key; returns null when it works, else what is wrong. */
@@ -253,5 +274,83 @@ $memoryText
         private val MOOD_TAG = Regex("""\[\[\s*mood\s*:\s*([a-zA-Z]+)\s*]]""", RegexOption.IGNORE_CASE)
         private const val MAX_MEMORIES = 300
         private val MEMORY_TAG = Regex("""\[\[\s*remember\s*:\s*(.+?)\s*]]""", RegexOption.IGNORE_CASE)
+    }
+}
+
+/**
+ * Cuts the streamed text into speakable sentences, hides [[tags]] (reporting the
+ * mood as soon as it appears) and never splits inside a tag.
+ */
+private class SentenceSplitter(
+    private val onMood: ((String) -> Unit)?,
+    private val onSentence: ((String) -> Unit)?,
+) {
+    private val pending = StringBuilder()
+    private val sentence = StringBuilder()
+    private var moodSent = false
+    private var emitted = 0
+
+    fun feed(text: String) {
+        pending.append(text)
+        process(final = false)
+    }
+
+    fun flush() {
+        process(final = true)
+        val rest = sentence.toString().trim()
+        if (rest.isNotEmpty()) emit(rest)
+        sentence.setLength(0)
+    }
+
+    private fun process(final: Boolean) {
+        while (true) {
+            val s = pending.toString()
+            val open = s.indexOf("[[")
+            if (open < 0) {
+                // A trailing "[" might be the start of a tag: wait for the next piece.
+                val cut = if (!final && s.endsWith("[")) s.length - 1 else s.length
+                sentence.append(s, 0, cut)
+                pending.delete(0, cut)
+                break
+            }
+            sentence.append(s, 0, open)
+            val close = s.indexOf("]]", open + 2)
+            if (close < 0) {
+                pending.delete(0, open)
+                if (final) pending.setLength(0)
+                break
+            }
+            tag(s.substring(open + 2, close))
+            pending.delete(0, close + 2)
+        }
+        emitComplete()
+    }
+
+    private fun tag(body: String) {
+        val m = Regex("""mood\s*:\s*([a-zA-Z]+)""", RegexOption.IGNORE_CASE).find(body) ?: return
+        if (!moodSent) {
+            moodSent = true
+            onMood?.invoke(m.groupValues[1].lowercase())
+        }
+    }
+
+    private fun emitComplete() {
+        val s = sentence.toString()
+        var end = -1
+        for (i in 0 until s.length - 1) {
+            if ((s[i] in ".!?।" && s[i + 1].isWhitespace()) || s[i] == '\n') end = i
+        }
+        // The first piece goes out as early as possible; later ones in fuller chunks.
+        val minLen = if (emitted == 0) 2 else 25
+        if (end >= minLen) {
+            val out = s.substring(0, end + 1).trim()
+            sentence.delete(0, end + 1)
+            if (out.isNotEmpty()) emit(out)
+        }
+    }
+
+    private fun emit(text: String) {
+        emitted++
+        onSentence?.invoke(text)
     }
 }

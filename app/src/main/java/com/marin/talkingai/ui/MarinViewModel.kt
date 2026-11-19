@@ -35,6 +35,11 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     private val brain = MarinBrain()
     val voice = MarinVoice(app)
     val ears = MarinEars(app)
+    /** Azure speech-to-text: works on phones without Google speech services. */
+    val cloudEars = com.marin.talkingai.voice.CloudEars()
+    private val ui = android.os.Handler(android.os.Looper.getMainLooper())
+    private var requestId = 0
+    private val usingCloudEars: Boolean get() = cloudEars.ready
 
     val messages = mutableStateListOf<ChatMessage>()
     val memories = mutableStateListOf<Memory>()
@@ -101,67 +106,46 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         // If she couldn't speak at all, at least show what she said.
         voice.onUnspoken = { text -> showNotice("মারিন: $text", 12000) }
 
-        ears.onLevel = { micLevel = it }
-        ears.onPartial = { heardText = it }
-        ears.onResult = { text ->
+        val onLevel: (Float) -> Unit = { micLevel = it }
+        val onPartial: (String) -> Unit = { heardText = it }
+        val onResult: (String) -> Unit = { text ->
             micLevel = 0f
             heardText = text
             send(text)
         }
-        ears.onNothing = { reason ->
+        val onNothing: (String) -> Unit = { reason ->
             micLevel = 0f
             if (phase == Phase.LISTENING) phase = Phase.IDLE
             heardText = ""
             when (reason) {
                 "network" -> showNotice("ইন্টারনেট দুর্বল, আবার চেষ্টা করুন · Network problem")
                 "permission" -> showNotice("মাইক্রোফোনের অনুমতি দিন · Please allow the microphone")
-                "language" -> showNotice("এই ভাষায় শোনা যাচ্ছে না, Google app আপডেট করুন · Language not supported")
+                "language" -> showNotice("এই ভাষায় শোনা যাচ্ছে না · Language not supported here — add an Azure key in Settings")
                 "silence" -> showNotice("কিছু শুনতে পাইনি, আবার বড় বোতাম চেপে বলো · I didn't hear anything, tap and speak again")
                 "error" -> showNotice("শুনতে সমস্যা হয়েছে, আবার চাপুন · Couldn't hear, tap again")
-                "unavailable" -> {
-                    // The in-app recogniser isn't working on this phone: use Google's voice typing window.
+                "unavailable" -> if (usingCloudEars) {
+                    showNotice("মাইক্রোফোন চালু করা যাচ্ছে না — অন্য অ্যাপ মাইক ব্যবহার করছে কিনা দেখুন · Microphone is busy")
+                } else {
+                    // The phone's recogniser isn't working: try Google's voice-typing window.
                     useDialogMic = true
                     prefs.dialogMic = true
                     dialogMicRequest++
                 }
             }
         }
-    }
-
-    /** Details of the last crash or serious error, if any (shown in Settings). */
-    var problemReport by mutableStateOf(com.marin.talkingai.data.CrashLog.read(app))
-        private set
-
-    fun refreshProblemReport() {
-        problemReport = com.marin.talkingai.data.CrashLog.read(getApplication<Application>())
-    }
-
-    fun clearProblemReport() {
-        com.marin.talkingai.data.CrashLog.clear(getApplication<Application>())
-        problemReport = null
-    }
-
-    /** Say hello once when the app opens. */
-    fun greetOnce() {
-        if (greeted) return
-        greeted = true
-        if (problemReport != null) showNotice("আগের বার একটা সমস্যা হয়েছিল। Settings → Problem report দেখুন · A problem report is waiting in Settings", 8000)
-        viewModelScope.launch {
-            delay(1200)
-            if (phase != Phase.IDLE) return@launch
-            val greeting = when {
-                messages.isEmpty() -> "হাই! আমি মারিন। তোমার সাথে পরিচিত হয়ে খুব ভালো লাগছে! তোমার নাম কী?"
-                prefs.userName.isNotBlank() -> "${prefs.userName}! তুমি এসেছ! আজ কেমন আছ?"
-                else -> "আবার দেখা হলো! আজ কেমন আছ?"
-            }
-            if (messages.isEmpty()) {
-                messages += ChatMessage(fromUser = false, text = greeting)
-                store.saveMessages(messages)
-            }
-            mood = "happy"
-            lastReply = greeting
-            if (prefs.apiKey.isBlank()) stoppedByUser = true // don't open the mic before setup
-            voice.speak(greeting, mood)
+        ears.onLevel = onLevel
+        ears.onPartial = onPartial
+        ears.onResult = onResult
+        ears.onNothing = onNothing
+        cloudEars.onLevel = onLevel
+        cloudEars.onPartial = { heardText = "বুঝছি…" }
+        cloudEars.onResult = onResult
+        cloudEars.onNothing = onNothing
+        cloudEars.onProblem = { msg ->
+            micLevel = 0f
+            if (phase == Phase.LISTENING) phase = Phase.IDLE
+            heardText = ""
+            showNotice(msg, 9000)
         }
     }
 
@@ -171,7 +155,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     fun onTalkButton() {
         when (phase) {
             Phase.IDLE -> startListening()
-            Phase.LISTENING -> ears.finish()
+            Phase.LISTENING -> if (usingCloudEars) cloudEars.finish() else ears.finish()
             Phase.SPEAKING -> startListening()
             Phase.THINKING -> {}
         }
@@ -196,6 +180,20 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         }
         heardText = ""
         micLevel = 0f
+        if (usingCloudEars) {
+            if (!hasMicPermission()) {
+                showNotice("মাইক্রোফোনের অনুমতি দিন · Please allow the microphone")
+                phase = Phase.IDLE
+                return
+            }
+            phase = Phase.LISTENING
+            cloudEars.start(micLanguage)
+            return
+        }
+        if (!useDialogMic && !ears.available) {
+            // No speech service on this phone at all.
+            showNotice("এই ফোনে Google ভয়েস সার্ভিস নেই। Settings-এ ফ্রি Azure Speech key দিলে সব ফোনে কাজ করবে · Add a free Azure Speech key in Settings", 10000)
+        }
         if (useDialogMic || !ears.available) {
             phase = Phase.IDLE
             dialogMicRequest++
@@ -223,6 +221,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelListening() {
         ears.stop()
+        cloudEars.stop()
         micLevel = 0f
         if (phase == Phase.LISTENING) phase = Phase.IDLE
     }
@@ -240,22 +239,41 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
             voice.stop()
         }
         ears.stop()
+        cloudEars.stop()
         messages += ChatMessage(fromUser = true, text = clean)
         store.saveMessages(messages)
         phase = Phase.THINKING
         mood = "thinking"
+        val myId = ++requestId
+        var stream: kotlinx.coroutines.channels.SendChannel<String>? = null
+        // Sentences arrive while the reply is still being written; speak them right away.
+        val onMoodCb: (String) -> Unit = { m -> ui.post { if (myId == requestId) mood = m } }
+        val onSentenceCb: (String) -> Unit = { sentence ->
+            ui.post {
+                if (myId == requestId) {
+                    if (stream == null) {
+                        warnIfMuted()
+                        stoppedByUser = false
+                        stream = voice.speakStream(if (mood == "thinking") "calm" else mood)
+                    }
+                    stream?.trySend(sentence)
+                }
+            }
+        }
         viewModelScope.launch {
             try {
                 val reply = kotlinx.coroutines.withTimeoutOrNull(100_000) {
                     withContext(Dispatchers.IO) {
                         brain.reply(
-                        apiKey = prefs.apiKey,
-                        model = prefs.model,
-                        history = messages.toList(),
-                        memories = memories.toList(),
-                        userName = prefs.userName,
-                        language = prefs.replyLanguage,
-                        firstMetAt = prefs.firstMetAt,
+                            apiKey = prefs.apiKey,
+                            model = prefs.model,
+                            history = messages.toList(),
+                            memories = memories.toList(),
+                            userName = prefs.userName,
+                            language = prefs.replyLanguage,
+                            firstMetAt = prefs.firstMetAt,
+                            onMood = onMoodCb,
+                            onSentence = onSentenceCb,
                         )
                     }
                 } ?: throw MarinException("উত্তর আসতে অনেক দেরি হচ্ছে। ইন্টারনেট দেখে আবার চেষ্টা করুন · No reply in time — check the internet and try again.")
@@ -265,9 +283,19 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
                 mood = reply.mood
                 lastReply = reply.text
                 heardText = ""
-                // Stay in "thinking" until her voice actually starts.
-                if (MarinVoice.cleanForSpeech(reply.text).isBlank()) phase = Phase.IDLE
-                voice.speak(reply.text, reply.mood)
+                // Posted after the last sentence, so the stream gets everything first.
+                ui.post {
+                    if (myId != requestId) return@post
+                    val st = stream
+                    if (st != null) {
+                        st.close()
+                    } else if (MarinVoice.cleanForSpeech(reply.text).isNotBlank()) {
+                        warnIfMuted()
+                        voice.speak(reply.text, reply.mood)
+                    } else {
+                        phase = Phase.IDLE
+                    }
+                }
             } catch (e: MarinException) {
                 fail(e.message ?: "Error")
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -280,7 +308,18 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Tells the user when the media volume is off (a common reason for "she's silent"). */
+    private fun warnIfMuted() {
+        try {
+            val am = getApplication<Application>().getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+            if (am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == 0) {
+                showNotice("ফোনের মিডিয়া ভলিউম বন্ধ! ভলিউম বাড়ান 🔊 · Media volume is off — turn it up", 8000)
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun fail(message: String) {
+        requestId++
         // Drop the unanswered message so it isn't sent twice next time.
         if (messages.lastOrNull()?.fromUser == true) messages.removeAt(messages.lastIndex)
         store.saveMessages(messages)
@@ -412,12 +451,15 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         voice.azure.region = (if (fromState) azureRegion else prefs.azureRegion).trim().lowercase()
         voice.azure.banglaVoice = if (fromState) azureBanglaVoice else prefs.azureBanglaVoice
         voice.azure.englishVoice = if (fromState) azureEnglishVoice else prefs.azureEnglishVoice
-        voice.useAzure = (if (fromState) voiceEngine else prefs.voiceEngine) == VoiceEngine.AZURE &&
-            voice.azure.key.isNotBlank()
+        // With an Azure key, both her voice and her hearing use Azure (works on every phone).
+        voice.useAzure = voice.azure.key.isNotBlank()
+        cloudEars.key = voice.azure.key
+        cloudEars.region = voice.azure.region
     }
 
     override fun onCleared() {
         ears.stop()
+        cloudEars.stop()
         voice.shutdown()
         super.onCleared()
     }

@@ -1,0 +1,207 @@
+package com.marin.talkingai.voice
+
+import android.annotation.SuppressLint
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.max
+import kotlin.math.sqrt
+
+/**
+ * Listens with the phone's microphone and turns speech into text with
+ * Microsoft Azure Speech. Works on every phone, even without Google services.
+ * It notices by itself when you start and stop talking, like a phone call.
+ */
+class CloudEars {
+    var key = ""
+    var region = "southeastasia"
+
+    /** All callbacks run on the main thread. */
+    var onLevel: ((Float) -> Unit)? = null
+    var onPartial: ((String) -> Unit)? = null
+    var onResult: ((String) -> Unit)? = null
+    var onNothing: ((String) -> Unit)? = null
+    var onProblem: ((String) -> Unit)? = null
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ui = Handler(Looper.getMainLooper())
+    private var job: Job? = null
+    @Volatile private var finishNow = false
+
+    val ready: Boolean get() = key.isNotBlank() && region.isNotBlank()
+
+    fun start(language: String) {
+        stop()
+        finishNow = false
+        job = scope.launch {
+            val pcm = try {
+                record()
+            } catch (e: SecurityException) {
+                main { onNothing?.invoke("permission") }
+                return@launch
+            } catch (e: Exception) {
+                main { onNothing?.invoke("unavailable") }
+                return@launch
+            }
+            if (!isActive) return@launch
+            if (pcm == null) {
+                main { onNothing?.invoke("silence") }
+                return@launch
+            }
+            main { onPartial?.invoke("…") }
+            try {
+                val text = transcribe(pcm, language)
+                if (!isActive) return@launch
+                if (text.isNullOrBlank()) main { onNothing?.invoke("silence") } else main { onResult?.invoke(text) }
+            } catch (e: VoiceException) {
+                if (isActive) main { onProblem?.invoke(e.message ?: "Speech error") }
+            } catch (e: Exception) {
+                if (isActive) main { onNothing?.invoke("network") }
+            }
+        }
+    }
+
+    /** Stop recording now and use what was said so far. */
+    fun finish() {
+        finishNow = true
+    }
+
+    /** Cancel without a result. */
+    fun stop() {
+        job?.cancel()
+        job = null
+    }
+
+    private suspend fun main(block: () -> Unit) = withContext(Dispatchers.Main) { block() }
+
+    /** Records until the speaker pauses. Returns 16 kHz mono PCM, or null if nobody spoke. */
+    @SuppressLint("MissingPermission")
+    private suspend fun record(): ShortArray? {
+        val rate = SAMPLE_RATE
+        val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val rec = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
+            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, max(minBuf * 2, 8192),
+        )
+        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+            rec.release()
+            throw IllegalStateException("microphone busy")
+        }
+        val frame = ShortArray(rate / 50) // 20 ms
+        val out = ShortArray(rate * MAX_SECONDS)
+        var len = 0
+        var floor = 0.0
+        var frames = 0
+        var speechFrames = 0
+        var started = false
+        var quiet = 0
+        try {
+            rec.startRecording()
+            while (true) {
+                val n = rec.read(frame, 0, frame.size)
+                if (n <= 0) break
+                var sum = 0.0
+                for (i in 0 until n) sum += frame[i].toDouble() * frame[i]
+                val rms = sqrt(sum / n)
+                frames++
+                // Learn the room's background noise during the first 300 ms.
+                if (frames <= 15) floor = if (frames == 1) rms else floor * 0.8 + rms * 0.2
+                val threshold = max(floor * 2.8, 450.0)
+                val level = (rms / 4000.0).toFloat().coerceIn(0f, 1f)
+                if (frames % 2 == 0) ui.post { onLevel?.invoke(level) }
+
+                if (len + n <= out.size) {
+                    System.arraycopy(frame, 0, out, len, n)
+                    len += n
+                }
+                if (!started) {
+                    speechFrames = if (rms > threshold) speechFrames + 1 else 0
+                    if (speechFrames >= 3) started = true
+                    // Keep only the last 0.5 s before speech starts.
+                    val keep = rate / 2
+                    if (!started && len > keep * 2) {
+                        System.arraycopy(out, len - keep, out, 0, keep)
+                        len = keep
+                    }
+                    if (!started && frames > NO_SPEECH_FRAMES) return null
+                } else {
+                    quiet = if (rms < threshold * 0.8) quiet + 1 else 0
+                    if (quiet >= END_SILENCE_FRAMES) break
+                }
+                if (finishNow || len >= out.size || !currentActive()) break
+            }
+        } finally {
+            try { rec.stop() } catch (_: Exception) {}
+            rec.release()
+            ui.post { onLevel?.invoke(0f) }
+        }
+        if (!started && !finishNow) return null
+        return out.copyOf(len)
+    }
+
+    private suspend fun currentActive(): Boolean = kotlinx.coroutines.currentCoroutineContext().isActive
+
+    private fun transcribe(pcm: ShortArray, language: String): String? {
+        if (!ready) throw VoiceException("Azure Speech key দেওয়া নেই · Azure key missing")
+        val lang = if (language.startsWith("bn")) "bn-IN" else "en-US"
+        val url = URL(
+            "https://$region.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1" +
+                "?language=${URLEncoder.encode(lang, "UTF-8")}&format=simple&profanity=raw",
+        )
+        val conn = url.openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 20_000
+            conn.doOutput = true
+            conn.setRequestProperty("Ocp-Apim-Subscription-Key", key)
+            conn.setRequestProperty("Content-Type", "audio/wav; codecs=audio/pcm; samplerate=$SAMPLE_RATE")
+            conn.setRequestProperty("Accept", "application/json")
+            conn.outputStream.use { it.write(wav(pcm)) }
+            val code = conn.responseCode
+            if (code == 401 || code == 403) throw VoiceException("Azure key বা region ভুল ($code) · Azure key or region is wrong")
+            if (code == 429) throw VoiceException("Azure-এর ফ্রি সীমা শেষ, একটু পরে চেষ্টা করুন (429)")
+            if (code != 200) throw VoiceException("Azure speech error $code")
+            val body = conn.inputStream.bufferedReader().readText()
+            val json = JSONObject(body)
+            return if (json.optString("RecognitionStatus") == "Success") json.optString("DisplayText").trim() else null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun wav(pcm: ShortArray): ByteArray {
+        val data = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        pcm.forEach { data.putShort(it) }
+        val bytes = data.array()
+        val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        h.put("RIFF".toByteArray()); h.putInt(36 + bytes.size); h.put("WAVE".toByteArray())
+        h.put("fmt ".toByteArray()); h.putInt(16); h.putShort(1); h.putShort(1)
+        h.putInt(SAMPLE_RATE); h.putInt(SAMPLE_RATE * 2); h.putShort(2); h.putShort(16)
+        h.put("data".toByteArray()); h.putInt(bytes.size)
+        return ByteArrayOutputStream(44 + bytes.size).apply { write(h.array()); write(bytes) }.toByteArray()
+    }
+
+    companion object {
+        const val SAMPLE_RATE = 16000
+        private const val MAX_SECONDS = 25
+        private const val NO_SPEECH_FRAMES = 400 // 8 s with nobody speaking
+        private const val END_SILENCE_FRAMES = 45 // 0.9 s pause = done talking
+    }
+}

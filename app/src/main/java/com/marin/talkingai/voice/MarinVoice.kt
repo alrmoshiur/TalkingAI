@@ -12,6 +12,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -79,60 +80,91 @@ class MarinVoice(context: Context) {
 
     private class Item(val text: String, val bangla: Boolean, val clip: WavClip?)
 
+    /** Speaks a whole reply. */
     fun speak(text: String, mood: String = "calm") {
+        val ch = speakStream(mood)
+        ch.trySend(text)
+        ch.close()
+    }
+
+    /**
+     * Starts a reply that arrives piece by piece (streamed from the AI): send
+     * sentences as soon as they are ready, then close(). She starts talking on
+     * the first sentence while the rest is still being written.
+     */
+    fun speakStream(mood: String = "calm"): SendChannel<String> {
         stop()
-        val parts = splitByScript(cleanForSpeech(text))
-        if (parts.isEmpty()) return
+        val input = Channel<String>(Channel.UNLIMITED)
         val gen = ++generation
         job = scope.launch {
-            withContext(Dispatchers.Main) { if (gen == generation) onSpeakingChanged?.invoke(true) }
             var anySpoken = false
+            var started = false
+            val all = StringBuffer()
+            val unspoken = StringBuffer()
             try {
-                if (!useAzure && !phone.awaitReady()) {
+                val phoneOk = if (useAzure) phone.isReady else phone.awaitReady()
+                if (!useAzure && !phoneOk) {
                     withContext(Dispatchers.Main) {
-                        onVoiceError?.invoke("ফোনে Text-to-Speech চালু নেই। Play Store থেকে 'Google Speech Services' ইনস্টল করুন · No text-to-speech engine on this phone")
+                        onVoiceError?.invoke("এই ফোনের নিজস্ব কণ্ঠ কাজ করছে না। Settings-এ Azure voice চালু করুন · This phone has no working voice — turn on the Azure voice in Settings")
                     }
-                } else {
-                    if (!useAzure && !warnedMissingBangla && parts.any { it.first } && phone.languageMissing(true)) {
-                        warnedMissingBangla = true
-                        withContext(Dispatchers.Main) {
-                            onVoiceError?.invoke("বাংলা কণ্ঠ ইনস্টল নেই। Settings → 'Download more phone voices' থেকে বাংলা ডাউনলোড করুন")
-                        }
-                    }
-                    val items = Channel<Item>(Channel.UNLIMITED)
-                    // Prepare the next sentences while earlier ones play.
-                    launch {
-                        parts.forEachIndexed { i, (bangla, sentence) ->
-                            val c = if (filePlaybackBroken && !useAzure) null else makeClip(sentence, bangla, mood, File(cacheDir, "s$gen-$i.wav"))
+                }
+                val items = Channel<Item>(Channel.UNLIMITED)
+                launch {
+                    var i = 0
+                    for (piece in input) {
+                        all.append(piece).append(' ')
+                        for ((bangla, sentence) in splitByScript(cleanForSpeech(piece))) {
+                            if (!useAzure && bangla && !warnedMissingBangla && phoneOk && phone.languageMissing(true)) {
+                                warnedMissingBangla = true
+                                withContext(Dispatchers.Main) {
+                                    onVoiceError?.invoke("ফোনে বাংলা কণ্ঠ নেই। সুন্দর বাংলার জন্য Settings-এ Azure voice চালু করুন · No Bangla voice on this phone — use the Azure voice")
+                                }
+                            }
+                            val c = if (filePlaybackBroken && !useAzure) null else makeClip(sentence, bangla, mood, File(cacheDir, "s$gen-${i++}.wav"))
                             items.send(Item(sentence, bangla, c))
                         }
-                        items.close()
                     }
-                    for (item in items) {
-                        withContext(Dispatchers.Main) { onSentence?.invoke(item.text) }
-                        val played = item.clip != null && tryPlay(item.clip)
-                        val ok = played || phone.speakDirect(item.text, item.bangla, mood)
-                        if (ok) anySpoken = true
+                    items.close()
+                }
+                val noBangla = !useAzure && phoneOk && phone.languageMissing(true)
+                for (item in items) {
+                    // A phone engine without Bangla would "speak" silence: show the text instead.
+                    if (item.bangla && noBangla && item.clip == null) {
+                        unspoken.append(item.text).append(' ')
+                        continue
                     }
+                    if (!started) {
+                        started = true
+                        withContext(Dispatchers.Main) { if (gen == generation) onSpeakingChanged?.invoke(true) }
+                    }
+                    withContext(Dispatchers.Main) { if (gen == generation) onSentence?.invoke(item.text) }
+                    val played = item.clip != null && tryPlay(item.clip)
+                    val ok = played || (phoneOk && phone.speakDirect(item.text, item.bangla, mood))
+                    if (ok) anySpoken = true else unspoken.append(item.text).append(' ')
                 }
             } finally {
                 clip = null
                 track = null
                 withContext(Dispatchers.Main + NonCancellable) {
                     if (gen == generation) {
-                        if (!anySpoken) onUnspoken?.invoke(text)
+                        if (!anySpoken && all.isNotBlank()) {
+                            onUnspoken?.invoke(all.toString().trim())
+                        } else if (unspoken.isNotBlank()) {
+                            onUnspoken?.invoke(unspoken.toString().trim())
+                        }
                         onSentence?.invoke("")
                         onSpeakingChanged?.invoke(false)
                     }
                 }
             }
         }
+        return input
     }
 
     private suspend fun makeClip(text: String, bangla: Boolean, mood: String, f: File): WavClip? {
         return try {
             val ok = synthOne(text, bangla, mood, f)
-            val c = if (ok) WavClip.read(f, text) else null
+            val c = if (ok) WavClip.read(f, text)?.takeIf { !it.isSilent } else null
             // If the phone engine can't make audio files, speak directly from now on.
             if (c == null && !useAzure && currentCoroutineContext().isActive) filePlaybackBroken = true
             c

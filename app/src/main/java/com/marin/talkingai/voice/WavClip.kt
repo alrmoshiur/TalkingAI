@@ -21,6 +21,20 @@ class WavClip(
 ) {
     val frames: Int get() = pcm.size / channels
 
+    /** True when the engine produced (almost) nothing audible. */
+    val isSilent: Boolean
+        get() {
+            if (frames < sampleRate / 8) return true
+            var peak = 0
+            var i = 0
+            while (i < pcm.size) {
+                val v = kotlin.math.abs(pcm[i].toInt())
+                if (v > peak) peak = v
+                i += 7
+            }
+            return peak < 250
+        }
+
     /** Mouth values at a playback position (in audio frames). */
     fun mouthAt(frame: Int): Pair<Float, Float> {
         if (open.isEmpty()) return 0f to 0f
