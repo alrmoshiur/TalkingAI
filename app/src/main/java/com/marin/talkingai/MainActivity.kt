@@ -1,0 +1,33 @@
+package com.marin.talkingai
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.marin.talkingai.ui.ChatScreen
+import com.marin.talkingai.ui.MarinTheme
+import com.marin.talkingai.ui.MarinViewModel
+import com.marin.talkingai.ui.MemoriesScreen
+import com.marin.talkingai.ui.Screen
+import com.marin.talkingai.ui.SettingsScreen
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MarinTheme {
+                val vm: MarinViewModel = viewModel()
+                BackHandler(enabled = vm.screen != Screen.CHAT) {
+                    if (vm.screen == Screen.SETTINGS) vm.saveSettings()
+                    vm.screen = Screen.CHAT
+                }
+                when (vm.screen) {
+                    Screen.CHAT -> ChatScreen(vm)
+                    Screen.SETTINGS -> SettingsScreen(vm)
+                    Screen.MEMORIES -> MemoriesScreen(vm)
+                }
+            }
+        }
+    }
+}
