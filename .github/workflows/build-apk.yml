@@ -28,7 +28,8 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk out/MarinAI.apk
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
+        continue-on-error: true
         with:
           name: MarinAI-apk
           path: out/MarinAI.apk
