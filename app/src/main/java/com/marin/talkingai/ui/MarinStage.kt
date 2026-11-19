@@ -37,6 +37,7 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -358,7 +359,7 @@ private fun DrawScope.drawMarin(a: StageArt, an: Animator, mood: String, am: Flo
             // Eyes: blink and happy eyes.
             if (an.happyEyes > 0.02f) drawImage(a.eyesHappy, Rig.EYES_TOP_LEFT, alpha = an.happyEyes.coerceIn(0f, 1f) * am)
             val closed = an.eyesClosed.coerceIn(0f, 1f) * (1f - an.happyEyes)
-            if (closed > 0.02f) drawImage(a.eyesClosed, Rig.EYES_TOP_LEFT, alpha = closed * am)
+            if (closed > 0.45f) drawImage(a.eyesClosed, Rig.EYES_TOP_LEFT, alpha = am)
         }
     }
 }
@@ -372,36 +373,126 @@ private fun DrawScope.drawPose(p: PoseArt, an: Animator, mood: String, am: Float
     val s = max(cw / sp.w, ch / sp.h) * max(1f, an.zoom)
     val ox = safeClamp(cw / 2f - sp.faceX * s, cw - sp.w * s, 0f)
     val oy = safeClamp(ch * 0.36f - sp.faceY * s, ch - sp.h * s, 0f)
-    val sway = sin(t * 0.55f) * 0.35f + sin(t * 0.23f) * 0.2f
-    val breath = 1f + 0.0055f * sin(t * 1.55f)
+    // The room stays still; only her body breathes and her head moves.
+    val breath = 1f + 0.0025f * sin(t * 1.55f)
     val bottom = Offset(sp.w / 2f, sp.h)
-    val neck = Offset(sp.faceX, sp.faceY + sp.h * 0.2f)
+    val neck = Offset(sp.faceX, sp.faceY + sp.w * 0.32f)
 
     withTransform({
-        translate(ox, oy + an.bounce * s)
+        translate(ox, oy + an.bounce * s * 0.5f)
         scale(s, s, Offset.Zero)
-        rotate(sway, bottom)
-        rotate(an.tilt * 0.6f, neck)
-        translate(0f, an.nod * 0.5f)
         scale(1f, breath, bottom)
     }) {
         drawImage(p.image, alpha = am)
-        val ma = an.mouthAlpha * am
-        val cut = p.cut
-        if (ma > 0.01f && sp.squash && p.clean != null && cut != null) {
-            // Her own open mouth, opened and closed with the voice.
-            drawImage(p.clean, Offset(sp.cleanX, sp.cleanY), alpha = ma)
-            val f = 0.16f + 0.84f * an.mouthOpen
-            withTransform({ scale(1f + 0.08f * (an.mouthWide - 0.4f), f, Offset(sp.mouthX, sp.mouthTop)) }) {
-                drawImage(cut, Offset(sp.cutX, sp.cutY), alpha = ma)
+        withTransform({
+            rotate(an.tilt * 0.9f, neck)
+            translate(0f, an.nod * 0.6f)
+        }) {
+            p.head?.let { drawImage(it, Offset(p.headX, p.headY), alpha = am) }
+            val ma = an.mouthAlpha * am
+            val cut = p.cut
+            if (ma > 0.01f && sp.squash && p.clean != null && cut != null) {
+                // Her own open mouth, opened and closed with the voice.
+                drawImage(p.clean, Offset(sp.cleanX, sp.cleanY), alpha = ma)
+                val f = 0.16f + 0.84f * an.mouthOpen
+                withTransform({ scale(1f + 0.08f * (an.mouthWide - 0.4f), f, Offset(sp.mouthX, sp.mouthTop)) }) {
+                    drawImage(cut, Offset(sp.cutX, sp.cutY), alpha = ma)
+                }
+            } else if (ma > 0.01f && p.lips != null && sp.lineY != null) {
+                // Her lower lip (and chin) really drops: the lips part along her own lip line.
+                drawLipsMesh(p, an.mouthOpen * an.mouthAlpha, an.mouthWide, am)
+            } else if (ma > 0.01f && sp.hasMouth && sp.mouthW > 0f) {
+                drawInnerMouth(an.mouthOpen, an.mouthWide, ma, Offset(sp.mouthX, sp.mouthY), sp.mouthRot, sp.mouthW)
             }
-        } else if (ma > 0.01f && sp.hasMouth && sp.mouthW > 0f) {
-            // Keep her drawn smile and open the lips inside it.
-            drawInnerMouth(an.mouthOpen, an.mouthWide, ma, Offset(sp.mouthX, sp.mouthY), sp.mouthRot, sp.mouthW)
+            val blink = p.blink
+            // A real blink is quick: show it fully closed or not at all (no see-through eyes).
+            if (blink != null && an.eyesClosed > 0.45f) drawImage(blink, Offset(sp.blinkX, sp.blinkY), alpha = am)
         }
-        val blink = p.blink
-        val closed = an.eyesClosed.coerceIn(0f, 1f)
-        if (blink != null && closed > 0.02f) drawImage(blink, Offset(sp.blinkX, sp.blinkY), alpha = closed * am)
+    }
+}
+
+/**
+ * Mouth that opens like a 2D animation rig: the upper lip stays on her drawn lip
+ * line, the lower lip and chin move down (most in the middle, not at the
+ * corners), and the inside of the mouth shows in between.
+ */
+private fun DrawScope.drawLipsMesh(p: PoseArt, open: Float, wide: Float, alpha: Float) {
+    val sp = p.spec
+    val lips = p.lips ?: return
+    val line = sp.lineY ?: return
+    val lw = lips.width
+    val lh = lips.height
+    val n = line.size - 1
+    val h = sp.mouthW * 0.24f * open * (1f - 0.25f * wide)
+    if (h < 0.8f) return
+    fun lineAt(x: Float): Float {
+        val u = (x / (lw - 1) * n).coerceIn(0f, n.toFloat())
+        val i = u.toInt().coerceAtMost(n - 1)
+        val t = u - i
+        return line[i] * (1 - t) + line[i + 1] * t
+    }
+    fun shift(x: Float): Float {
+        val u = x / (lw - 1)
+        if (u <= sp.smileL || u >= sp.smileR) return 0f
+        val v = (u - sp.smileL) / (sp.smileR - sp.smileL)
+        return h * sin(PI.toFloat() * v).pow(1.3f)
+    }
+    val left = sp.smileL * (lw - 1)
+    val right = sp.smileR * (lw - 1)
+    // Inside of the mouth.
+    val inside = Path().apply {
+        var x = left
+        moveTo(sp.lipsX + x, lineAt(x) + 1.2f)
+        while (x <= right) {
+            lineTo(sp.lipsX + x, lineAt(x) + 1.2f)
+            x += 2f
+        }
+        x = right
+        while (x >= left) {
+            lineTo(sp.lipsX + x, lineAt(x) + max(1.2f, shift(x) + 0.5f))
+            x -= 2f
+        }
+        close()
+    }
+    drawPath(inside, Color(0xFF5A1E26), alpha = alpha)
+    clipPath(inside) {
+        val cx = sp.lipsX + (left + right) / 2f
+        val tw = (right - left) * 0.42f
+        val top = lineAt((left + right) / 2f)
+        drawOval(
+            Color(0xFFD9707F),
+            topLeft = Offset(cx - tw / 2f, top + h * 0.5f),
+            size = androidx.compose.ui.geometry.Size(tw, h * 0.95f),
+            alpha = alpha,
+        )
+        if (open > 0.6f) {
+            drawRect(
+                Color(0xFFF5F0EC),
+                topLeft = Offset(cx - tw * 0.75f, top + 0.8f),
+                size = androidx.compose.ui.geometry.Size(tw * 1.5f, h * 0.14f + 0.8f),
+                alpha = alpha * 0.85f,
+            )
+        }
+    }
+    // Lower lip + chin, column by column, moved down by the opening.
+    var x = 0
+    while (x < lw) {
+        val cw = minOf(2, lw - x)
+        val s = shift(x + cw / 2f)
+        if (s >= 0.3f) {
+            val cut = (lineAt(x + cw / 2f) - sp.lipsY - 1f).toInt().coerceIn(0, lh - 1)
+            translate(sp.lipsX + x, sp.lipsY + cut + s) {
+                drawImage(
+                    lips,
+                    srcOffset = androidx.compose.ui.unit.IntOffset(x, cut),
+                    srcSize = androidx.compose.ui.unit.IntSize(cw, lh - cut),
+                    dstOffset = androidx.compose.ui.unit.IntOffset.Zero,
+                    dstSize = androidx.compose.ui.unit.IntSize(cw, lh - cut),
+                    alpha = alpha,
+                )
+            }
+        }
+        x += cw
     }
 }
 

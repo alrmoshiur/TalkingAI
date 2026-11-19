@@ -176,8 +176,48 @@ for char, poses in CHARACTERS.items():
             mcx, mcy, mw = x0 + mid, y0 + my, (lx1 - lx0)
         else:
             mcx, mcy, mw = sc(cx), sc(cy), sc(rx) * 2
+        mw = min(mw, 140.0)
         entry["mouth"] = (mcx, mcy, rot, mode, 0.0)
-        entry["mouthW"] = min(mw, 140.0)
+        entry["mouthW"] = mw
+        # --- lips sprite for the mesh mouth: lip line + lower lip + a bit of chin ---
+        lx0, lx1 = int(mcx - mw * 0.62), int(mcx + mw * 0.62)
+        ly0, ly1 = int(mcy - mw * 0.16), int(mcy + mw * 0.66)
+        lips = im.crop((lx0, ly0, lx1, ly1)).convert("RGBA")
+        LW, LH = lips.size
+        # soft edges left/right/bottom so the moved lower lip blends into the skin
+        mask = Image.new("L", (LW, LH), 0)
+        ImageDraw.Draw(mask).ellipse((LW * 0.03, -LH * 0.9, LW * 0.97, LH * 0.97), fill=255)
+        mask = mask.filter(ImageFilter.GaussianBlur(max(2, LW * 0.05)))
+        lips.putalpha(mask)
+        lips.save(f"{out}/pose_{char}_{name}_lips.png", optimize=True)
+        # lip line: darkest pixel per column near the measured line
+        N = 28
+        g = np.array(im.convert("L")).astype(float)
+        ys = []
+        for i in range(N + 1):
+            x = int(lx0 + (lx1 - lx0) * i / N)
+            x = min(max(x, 0), W - 1)
+            ya, yb = int(mcy - 14), int(mcy + 14)
+            col = g[ya:yb, max(0, x - 2):x + 3].mean(axis=1)
+            yy = ya + int(np.argmin(col))
+            # far outside the smile there is no dark line: keep a smooth curve
+            if col.min() > 140:
+                yy = None
+            ys.append(yy)
+        known = [(i, y) for i, y in enumerate(ys) if y is not None]
+        # where the drawn smile really starts and ends (0..1 across the sprite)
+        if known:
+            entry["smile"] = (max(0.0, (known[0][0] - 0.5) / N), min(1.0, (known[-1][0] + 0.5) / N))
+        else:
+            entry["smile"] = (0.2, 0.8)
+        if len(known) < 3:
+            ys = [mcy] * (N + 1)
+        else:
+            ki = np.array([k for k, _ in known]); kv = np.array([v for _, v in known], dtype=float)
+            ys = list(np.interp(np.arange(N + 1), ki, kv))
+        ys = list(np.convolve(np.pad(ys, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid"))
+        entry["lips"] = (lx0, ly0, LW, LH)
+        entry["lineY"] = ys
     elif p["mouth"]:
         cx, cy, rx, ry, rot, mode, top = p["mouth"]
         pts = ellipse_pts(sc(cx), sc(cy), sc(rx) * 1.15, sc(ry) * 1.25, rot)
@@ -236,6 +276,11 @@ for char in CHARACTERS:
                 parts += [f"clean = R.drawable.{r}_clean", f"cleanX = {e['clean'][0]}f", f"cleanY = {e['clean'][1]}f"]
             parts += [f"mouthX = {f(mx)}", f"mouthY = {f(my)}", f"mouthRot = {f(rot)}", f"squash = {'true' if mode == 'squash' else 'false'}",
                       f"mouthTop = {f(top)}", f"mouthW = {f(e.get('mouthW', 0.0))}", "hasMouth = true"]
+            if "lips" in e:
+                lx, ly, lw, lh = e["lips"]
+                parts += [f"lips = R.drawable.{r}_lips", f"lipsX = {lx}f", f"lipsY = {ly}f",
+                          "lineY = floatArrayOf(" + ", ".join(f(v) for v in e["lineY"]) + ")",
+                          f"smileL = {e['smile'][0]:.3f}f", f"smileR = {e['smile'][1]:.3f}f"]
             if "cut" in e:
                 parts += [f"cut = R.drawable.{r}_mouth", f"cutX = {e['cut'][0]}f", f"cutY = {e['cut'][1]}f"]
         lines.append("    PoseSpec(" + ", ".join(parts) + "),")

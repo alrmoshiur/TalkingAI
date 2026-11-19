@@ -38,6 +38,13 @@ internal data class PoseSpec(
     /** Width of her drawn smile (poses that keep their own mouth). */
     val mouthW: Float = 0f,
     val hasMouth: Boolean = false,
+    /** Lower-lip sprite + the lip line, for the mesh mouth that really opens. */
+    val lips: Int = 0,
+    val lipsX: Float = 0f,
+    val lipsY: Float = 0f,
+    val lineY: FloatArray? = null,
+    val smileL: Float = 0.1f,
+    val smileR: Float = 0.9f,
 )
 
 internal class PoseArt(
@@ -46,6 +53,11 @@ internal class PoseArt(
     val blink: ImageBitmap?,
     val clean: ImageBitmap?,
     val cut: ImageBitmap?,
+    val lips: ImageBitmap?,
+    /** The head cut out with soft edges, so only the head tilts and nods. */
+    val head: ImageBitmap?,
+    val headX: Float,
+    val headY: Float,
 )
 
 /** Loads pose pictures in the background and keeps only a few in memory. */
@@ -92,7 +104,36 @@ internal class PoseBank(private val context: Context, poses: List<PoseSpec>) {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         fun bmp(id: Int) = if (id == 0) null else BitmapFactory.decodeResource(context.resources, id, opts)?.asImageBitmap()
-        return PoseArt(s, bmp(s.image)!!, bmp(s.blink), bmp(s.clean), bmp(s.cut))
+        val full = BitmapFactory.decodeResource(context.resources, s.image, opts)
+        // Soft-edged head layer around the face.
+        val cx = s.faceX
+        val cy = s.faceY - s.w * 0.04f
+        val rx = s.w * 0.36f
+        val ry = s.w * 0.45f
+        val x0 = (cx - rx).toInt().coerceIn(0, full.width - 1)
+        val y0 = (cy - ry).toInt().coerceIn(0, full.height - 1)
+        val x1 = (cx + rx).toInt().coerceIn(x0 + 1, full.width)
+        val y1 = (cy + ry).toInt().coerceIn(y0 + 1, full.height)
+        val hw = x1 - x0
+        val hh = y1 - y0
+        val px = IntArray(hw * hh)
+        full.getPixels(px, 0, hw, x0, y0, hw, hh)
+        for (j in 0 until hh) {
+            val dy = (y0 + j - cy) / ry
+            for (i in 0 until hw) {
+                val dx = (x0 + i - cx) / rx
+                val d = kotlin.math.sqrt(dx * dx + dy * dy)
+                val a = ((1.0f - d) / 0.24f).coerceIn(0f, 1f)
+                val sm = a * a * (3 - 2 * a)
+                val k = j * hw + i
+                px[k] = ((sm * 255).toInt() shl 24) or (px[k] and 0x00FFFFFF)
+            }
+        }
+        val head = Bitmap.createBitmap(px, hw, hh, Bitmap.Config.ARGB_8888)
+        return PoseArt(
+            s, full.asImageBitmap(), bmp(s.blink), bmp(s.clean), bmp(s.cut), bmp(s.lips),
+            head.asImageBitmap(), x0.toFloat(), y0.toFloat(),
+        )
     }
 
     companion object {
