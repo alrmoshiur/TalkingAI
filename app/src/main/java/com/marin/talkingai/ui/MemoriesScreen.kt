@@ -1,6 +1,13 @@
 package com.marin.talkingai.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import com.marin.talkingai.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -50,7 +57,7 @@ fun MemoriesScreen(vm: MarinViewModel) {
     val dateFmt = remember { SimpleDateFormat("d MMM yyyy", Locale.ENGLISH) }
 
     Column(Modifier.fillMaxSize().background(NightBrown).statusBarsPadding().navigationBarsPadding().imePadding()) {
-        Header("Marin's memories / মারিনের স্মৃতি") { vm.screen = Screen.CHAT }
+        Header("Marin's memories / মারিনের স্মৃতি") { vm.screen = Screen.HOME }
 
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Avatar(size = 56)
@@ -111,23 +118,33 @@ fun MemoriesScreen(vm: MarinViewModel) {
         }
 
         OutlinedButton(onClick = { confirmClear = true }, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-            Text("Clear chat screen (keep memories)")
+            Text("Clear conversation (keep memories)")
         }
     }
 
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("Clear chat?") },
+            title = { Text("Clear conversation?") },
             text = { Text("চ্যাটের লেখা মুছে যাবে, কিন্তু মারিনের স্মৃতি থাকবে।\nThe chat messages are cleared; Marin's memories stay.") },
             confirmButton = {
                 Button(onClick = {
-                    vm.clearChat()
+                    vm.clearConversation()
                     confirmClear = false
-                    vm.screen = Screen.CHAT
+                    vm.screen = Screen.HOME
                 }) { Text("Clear") }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
         )
     }
+}
+
+@Composable
+private fun Avatar(size: Int) {
+    Image(
+        painter = painterResource(R.drawable.marin_avatar),
+        contentDescription = "Marin",
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.size(size.dp).clip(CircleShape).border(2.dp, MarinGold, CircleShape),
+    )
 }

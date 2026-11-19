@@ -1,135 +1,161 @@
 package com.marin.talkingai.voice
 
 import android.content.Context
-import android.os.Bundle
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
-import android.speech.tts.Voice
-import java.util.Locale
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
- * Marin's voice. Uses the phone's text-to-speech engine (Google TTS works best)
- * and switches between a Bangla and an English female voice sentence by sentence,
- * so mixed Bangla/English replies sound natural.
+ * Marin's voice: synthesises each sentence (phone TTS or Azure neural voice),
+ * plays it, and exposes the live mouth shape so the face can lip-sync to it.
+ * Bangla and English sentences use their own voices.
  */
 class MarinVoice(context: Context) {
+    val phone = PhoneSynth(context)
+    val azure = AzureSynth()
+    var useAzure = false
 
-    var ready = false
-        private set
-
-    var pitch = 1.15f
-    var rate = 0.95f
-    var banglaVoiceName = ""
-    var englishVoiceName = ""
-
-    /** Called on a background thread when speaking starts / fully finishes. */
+    /** Called on the main thread. */
     var onSpeakingChanged: ((Boolean) -> Unit)? = null
+    var onSentence: ((String) -> Unit)? = null
+    var onVoiceError: ((String) -> Unit)? = null
 
-    private var lastUtteranceId: String? = null
-    private var counter = 0
+    private val cacheDir = File(context.cacheDir, "voice").apply { mkdirs() }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var job: Job? = null
 
-    /** Called on the main thread once the voice engine is ready (or failed). */
-    var onReady: ((Boolean) -> Unit)? = null
+    @Volatile private var track: AudioTrack? = null
+    @Volatile private var clip: WavClip? = null
+    @Volatile private var generation = 0
 
-    private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status -> onInit(status) }
+    /** Current mouth opening (0..1) and width (0 = round, 1 = wide). Safe to call every frame. */
+    fun mouth(): Pair<Float, Float> {
+        val t = track ?: return 0f to 0f
+        val c = clip ?: return 0f to 0f
+        val head = try { t.playbackHeadPosition } catch (e: Exception) { return 0f to 0f }
+        // A little look-ahead looks more natural (the eye expects lips slightly before sound).
+        return c.mouthAt(head + c.sampleRate / 25)
+    }
 
-    private fun onInit(status: Int) {
-        ready = status == TextToSpeech.SUCCESS
-        onReady?.invoke(ready)
-        if (ready) {
-            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    onSpeakingChanged?.invoke(true)
+    val isSpeaking: Boolean get() = job?.isActive == true
+
+    fun speak(text: String, mood: String = "calm") {
+        stop()
+        val parts = splitByScript(cleanForSpeech(text))
+        if (parts.isEmpty()) return
+        val gen = ++generation
+        job = scope.launch {
+            withContext(Dispatchers.Main) { if (gen == generation) onSpeakingChanged?.invoke(true) }
+            try {
+                val clips = Channel<WavClip>(Channel.UNLIMITED)
+                // Synthesise ahead while earlier sentences play.
+                launch {
+                    parts.forEachIndexed { i, (bangla, sentence) ->
+                        val f = File(cacheDir, "s$i.wav")
+                        val ok = synthOne(sentence, bangla, mood, f)
+                        if (ok) WavClip.read(f, sentence)?.let { clips.send(it) }
+                        f.delete()
+                    }
+                    clips.close()
                 }
-
-                override fun onDone(utteranceId: String?) {
-                    if (utteranceId == lastUtteranceId) onSpeakingChanged?.invoke(false)
+                for (c in clips) {
+                    withContext(Dispatchers.Main) { onSentence?.invoke(c.text) }
+                    play(c)
                 }
-
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    if (utteranceId == lastUtteranceId) onSpeakingChanged?.invoke(false)
+            } finally {
+                clip = null
+                withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                    if (gen == generation) {
+                        onSentence?.invoke("")
+                        onSpeakingChanged?.invoke(false)
+                    }
                 }
-
-                override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                    if (utteranceId == lastUtteranceId) onSpeakingChanged?.invoke(false)
-                }
-            })
+            }
         }
     }
 
-    fun speak(text: String) {
-        if (!ready) return
-        val segments = splitByScript(cleanForSpeech(text))
-        if (segments.isEmpty()) return
-        segments.forEachIndexed { i, (isBangla, part) ->
-            val voice = if (isBangla) pickVoice(BANGLA, banglaVoiceName) else pickVoice(ENGLISH, englishVoiceName)
-            if (voice != null) tts.voice = voice else tts.language = if (isBangla) BANGLA else ENGLISH
-            tts.setPitch(pitch)
-            tts.setSpeechRate(rate)
-            val id = "marin-${counter++}"
-            if (i == segments.lastIndex) lastUtteranceId = id
-            tts.speak(part, if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, Bundle(), id)
+    private suspend fun synthOne(text: String, bangla: Boolean, mood: String, out: File): Boolean {
+        if (useAzure) {
+            try {
+                if (azure.synth(text, bangla, mood, out)) return true
+            } catch (e: VoiceException) {
+                withContext(Dispatchers.Main) { onVoiceError?.invoke(e.message ?: "Azure error") }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { onVoiceError?.invoke("Azure voice unreachable — using phone voice") }
+            }
+        }
+        return phone.synth(text, bangla, mood, out)
+    }
+
+    private suspend fun play(c: WavClip) = withContext(Dispatchers.IO) {
+        val channelMask = if (c.channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+        val minBuf = AudioTrack.getMinBufferSize(c.sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
+        val t = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(c.sampleRate)
+                    .setChannelMask(channelMask)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .build(),
+            )
+            .setBufferSizeInBytes(maxOf(minBuf * 4, 16384))
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        try {
+            clip = c
+            track = t
+            t.play()
+            var off = 0
+            val chunk = 4096
+            while (isActive && off < c.pcm.size) {
+                val n = t.write(c.pcm, off, minOf(chunk, c.pcm.size - off))
+                if (n <= 0) break
+                off += n
+            }
+            while (isActive && t.playbackHeadPosition < c.frames - 64) delay(15)
+            if (isActive) delay(60)
+        } finally {
+            track = null
+            try { t.stop() } catch (_: Exception) {}
+            t.release()
         }
     }
 
+    /** Stops talking immediately. Call from the main thread. */
     fun stop() {
-        lastUtteranceId = null
-        if (ready) tts.stop()
-        onSpeakingChanged?.invoke(false)
+        val wasActive = job?.isActive == true
+        generation++
+        job?.cancel()
+        job = null
+        track?.let { try { it.pause(); it.flush() } catch (_: Exception) {} }
+        if (wasActive) {
+            onSentence?.invoke("")
+            onSpeakingChanged?.invoke(false)
+        }
     }
 
     fun shutdown() {
-        tts.stop()
-        tts.shutdown()
-    }
-
-    /** Voices available on this phone for a language, best quality first. */
-    fun voicesFor(bangla: Boolean): List<Voice> {
-        if (!ready) return emptyList()
-        val lang = if (bangla) "bn" else "en"
-        return try {
-            (tts.voices ?: emptySet())
-                .filter { it.locale.language == lang && !it.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) }
-                .sortedWith(compareByDescending<Voice> { femaleScore(it) }.thenByDescending { it.quality }.thenBy { it.name })
-        } catch (e: Exception) {
-            emptyList()
-        }
-    }
-
-    fun hasBanglaVoice(): Boolean = voicesFor(true).isNotEmpty() ||
-        (ready && tts.isLanguageAvailable(BANGLA) >= TextToSpeech.LANG_AVAILABLE)
-
-    private fun pickVoice(locale: Locale, preferred: String): Voice? {
-        val list = voicesFor(locale.language == "bn")
-        if (list.isEmpty()) return null
-        if (preferred.isNotBlank()) list.firstOrNull { it.name == preferred }?.let { return it }
-        // Prefer the user's region (Bangladesh for Bangla, US for English), then female-sounding voices.
-        return list.firstOrNull { it.locale.country.equals(locale.country, true) && femaleScore(it) > 0 }
-            ?: list.firstOrNull { femaleScore(it) > 0 }
-            ?: list.firstOrNull { it.locale.country.equals(locale.country, true) }
-            ?: list.first()
-    }
-
-    /** Android doesn't expose voice gender, so use known Google TTS female voice ids. */
-    private fun femaleScore(v: Voice): Int {
-        val n = v.name.lowercase()
-        if (n.contains("male") && !n.contains("female")) return -1
-        if (n.contains("female")) return 3
-        return if (FEMALE_HINTS.any { n.contains(it) }) 2 else 0
+        stop()
+        phone.shutdown()
     }
 
     companion object {
-        val BANGLA: Locale = Locale("bn", "BD")
-        val ENGLISH: Locale = Locale.US
-
-        private val FEMALE_HINTS = listOf(
-            "en-us-x-sfg", "en-us-x-tpc", "en-us-x-iog", "en-us-x-tpf",
-            "en-gb-x-gba", "en-gb-x-gbc", "en-gb-x-gbg", "en-in-x-ahp", "en-in-x-cxx",
-            "en-au-x-aua", "en-au-x-auc",
-            "bn-bd-x-ban", "bn-in-x-bnf", "bn-in-x-bnx", "bn-in-x-bin",
-        )
-
         /** Removes emoji, markdown and similar things a voice shouldn't read out. */
         fun cleanForSpeech(text: String): String = text
             .replace(Regex("[\\p{So}\\p{Cn}\\x{1F000}-\\x{1FAFF}\\x{2600}-\\x{27BF}\\x{FE0F}\\x{200D}]"), " ")
@@ -139,7 +165,7 @@ class MarinVoice(context: Context) {
 
         private fun isBanglaChar(c: Char) = c in 'ঀ'..'৿'
 
-        /** Splits text into runs of Bangla-script and Latin-script sentences. */
+        /** Splits text into sentences, each tagged as Bangla script or Latin script. */
         fun splitByScript(text: String): List<Pair<Boolean, String>> {
             if (text.isBlank()) return emptyList()
             val sentences = text.split(Regex("(?<=[.!?।])\\s+")).filter { it.isNotBlank() }
@@ -149,8 +175,12 @@ class MarinVoice(context: Context) {
                 val latin = s.count { it in 'a'..'z' || it in 'A'..'Z' }
                 val isBangla = bn > 0 && bn >= latin / 3
                 val last = out.lastOrNull()
-                if (last != null && last.first == isBangla) out[out.lastIndex] = isBangla to (last.second + " " + s)
-                else out += isBangla to s
+                // Merge short neighbours of the same language so playback has fewer gaps.
+                if (last != null && last.first == isBangla && last.second.length + s.length < 160) {
+                    out[out.lastIndex] = isBangla to (last.second + " " + s)
+                } else {
+                    out += isBangla to s
+                }
             }
             return out
         }

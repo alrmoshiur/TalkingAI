@@ -14,56 +14,91 @@ enum class ReplyLanguage(val code: String, val label: String) {
     }
 }
 
+/** Where Marin's voice comes from. */
+enum class VoiceEngine(val code: String) {
+    PHONE("phone"),
+    AZURE("azure");
+
+    companion object {
+        fun from(code: String?) = entries.firstOrNull { it.code == code } ?: PHONE
+    }
+}
+
+data class ModelChoice(val id: String, val label: String, val cost: String)
+
 /** Small settings store backed by private SharedPreferences. */
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("marin_prefs", Context.MODE_PRIVATE)
 
+    private fun str(key: String, def: String = "") = sp.getString(key, def) ?: def
+    private fun put(key: String, v: String) = sp.edit().putString(key, v.trim()).apply()
+
     var apiKey: String
-        get() = sp.getString("api_key", "") ?: ""
-        set(v) = sp.edit().putString("api_key", v.trim()).apply()
+        get() = str("api_key")
+        set(v) = put("api_key", v)
 
     var userName: String
-        get() = sp.getString("user_name", "") ?: ""
-        set(v) = sp.edit().putString("user_name", v.trim()).apply()
+        get() = str("user_name")
+        set(v) = put("user_name", v)
 
     var replyLanguage: ReplyLanguage
         get() = ReplyLanguage.from(sp.getString("reply_lang", "auto"))
-        set(v) = sp.edit().putString("reply_lang", v.code).apply()
+        set(v) = put("reply_lang", v.code)
 
     /** Language the microphone listens for: "bn-BD" or "en-US". */
     var micLanguage: String
-        get() = sp.getString("mic_lang", "bn-BD") ?: "bn-BD"
-        set(v) = sp.edit().putString("mic_lang", v).apply()
+        get() = str("mic_lang", "bn-BD")
+        set(v) = put("mic_lang", v)
 
-    var voiceEnabled: Boolean
-        get() = sp.getBoolean("voice_on", true)
-        set(v) = sp.edit().putBoolean("voice_on", v).apply()
-
-    /** After Marin finishes speaking, open the mic again (hands-free talk). */
+    /** After Marin finishes speaking, listen again (hands-free talk). */
     var autoListen: Boolean
-        get() = sp.getBoolean("auto_listen", false)
+        get() = sp.getBoolean("auto_listen", true)
         set(v) = sp.edit().putBoolean("auto_listen", v).apply()
 
+    var showSubtitles: Boolean
+        get() = sp.getBoolean("subtitles", false)
+        set(v) = sp.edit().putBoolean("subtitles", v).apply()
+
     var pitch: Float
-        get() = sp.getFloat("pitch", 1.15f)
+        get() = sp.getFloat("pitch", 1.12f)
         set(v) = sp.edit().putFloat("pitch", v).apply()
 
     var speechRate: Float
-        get() = sp.getFloat("rate", 0.95f)
+        get() = sp.getFloat("rate", 1.0f)
         set(v) = sp.edit().putFloat("rate", v).apply()
 
-    /** Selected TTS voice names ("" = choose automatically). */
+    var voiceEngine: VoiceEngine
+        get() = VoiceEngine.from(sp.getString("voice_engine", "phone"))
+        set(v) = put("voice_engine", v.code)
+
+    /** Phone TTS voice names ("" = choose automatically). */
     var banglaVoice: String
-        get() = sp.getString("bn_voice", "") ?: ""
-        set(v) = sp.edit().putString("bn_voice", v).apply()
+        get() = str("bn_voice")
+        set(v) = put("bn_voice", v)
 
     var englishVoice: String
-        get() = sp.getString("en_voice", "") ?: ""
-        set(v) = sp.edit().putString("en_voice", v).apply()
+        get() = str("en_voice")
+        set(v) = put("en_voice", v)
+
+    var azureKey: String
+        get() = str("azure_key")
+        set(v) = put("azure_key", v)
+
+    var azureRegion: String
+        get() = str("azure_region", "southeastasia")
+        set(v) = put("azure_region", v.lowercase())
+
+    var azureBanglaVoice: String
+        get() = str("azure_bn", AZURE_BANGLA.first().first)
+        set(v) = put("azure_bn", v)
+
+    var azureEnglishVoice: String
+        get() = str("azure_en", AZURE_ENGLISH.first().first)
+        set(v) = put("azure_en", v)
 
     var model: String
-        get() = sp.getString("model", DEFAULT_MODEL) ?: DEFAULT_MODEL
-        set(v) = sp.edit().putString("model", v).apply()
+        get() = str("model", DEFAULT_MODEL)
+        set(v) = put("model", v)
 
     /** The day the user first met Marin (epoch millis). */
     val firstMetAt: Long
@@ -77,10 +112,24 @@ class Prefs(context: Context) {
 
     companion object {
         const val DEFAULT_MODEL = "claude-opus-5-5"
+
         val MODELS = listOf(
-            "claude-opus-5-5" to "Claude Opus 5.5 (best, default)",
-            "claude-sonnet-5-5" to "Claude Sonnet 5.5 (faster, cheaper)",
-            "claude-haiku-5-5" to "Claude Haiku 5.5 (cheapest)",
+            ModelChoice("claude-opus-5-5", "Claude Opus 5.5 — smartest", "≈ 300–600 replies per \$5"),
+            ModelChoice("claude-sonnet-5-5", "Claude Sonnet 5.5 — balanced", "≈ 600–1,000 replies per \$5"),
+            ModelChoice("claude-haiku-5-5", "Claude Haiku 5.5 — cheapest", "≈ 10,000+ replies per \$5"),
+        )
+
+        /** Microsoft Azure neural voices (name to label). */
+        val AZURE_BANGLA = listOf(
+            "bn-BD-NabanitaNeural" to "Nabanita — Bangladesh (sweet, natural)",
+            "bn-IN-TanishaaNeural" to "Tanishaa — Kolkata",
+        )
+        val AZURE_ENGLISH = listOf(
+            "en-US-AvaNeural" to "Ava — warm, friendly",
+            "en-US-JennyNeural" to "Jenny — cheerful",
+            "en-US-AriaNeural" to "Aria — bright",
+            "en-US-EmmaNeural" to "Emma — soft",
+            "en-IN-NeerjaNeural" to "Neerja — Indian English",
         )
     }
 }

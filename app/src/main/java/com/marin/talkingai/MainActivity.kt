@@ -5,7 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.marin.talkingai.ui.ChatScreen
+import com.marin.talkingai.ui.HomeScreen
 import com.marin.talkingai.ui.MarinTheme
 import com.marin.talkingai.ui.MarinViewModel
 import com.marin.talkingai.ui.MemoriesScreen
@@ -18,12 +18,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             MarinTheme {
                 val vm: MarinViewModel = viewModel()
-                BackHandler(enabled = vm.screen != Screen.CHAT) {
+                BackHandler(enabled = vm.screen != Screen.HOME) {
                     if (vm.screen == Screen.SETTINGS) vm.saveSettings()
-                    vm.screen = Screen.CHAT
+                    vm.screen = Screen.HOME
                 }
                 when (vm.screen) {
-                    Screen.CHAT -> ChatScreen(vm)
+                    Screen.HOME -> HomeScreen(vm)
                     Screen.SETTINGS -> SettingsScreen(vm)
                     Screen.MEMORIES -> MemoriesScreen(vm)
                 }

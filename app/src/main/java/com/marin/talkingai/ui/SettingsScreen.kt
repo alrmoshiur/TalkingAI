@@ -54,40 +54,40 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.marin.talkingai.data.Prefs
 import com.marin.talkingai.data.ReplyLanguage
+import com.marin.talkingai.data.VoiceEngine
 
 @Composable
 fun SettingsScreen(vm: MarinViewModel) {
     val context = LocalContext.current
     val back = {
         vm.saveSettings()
-        vm.screen = Screen.CHAT
+        vm.screen = Screen.HOME
     }
+    fun open(url: String) = context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+
     Column(Modifier.fillMaxSize().background(NightBrown).statusBarsPadding().navigationBarsPadding().imePadding()) {
         Header("Settings / সেটিংস", onBack = back)
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Section("Claude API key") {
-                var show by remember { mutableStateOf(false) }
-                OutlinedTextField(
-                    value = vm.apiKey,
-                    onValueChange = { vm.apiKey = it },
-                    label = { Text("sk-ant-…") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    trailingIcon = {
-                        IconButton(onClick = { show = !show }) {
-                            Icon(if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, contentDescription = null)
+            Section("Claude API key (Marin's brain)") {
+                SecretField(vm.apiKey, { vm.apiKey = it }, "sk-ant-…")
+                Hint("console.anthropic.com থেকে API key তৈরি করে এখানে পেস্ট করুন। Key শুধু আপনার ফোনেই থাকে।\nCreate a key at console.anthropic.com and paste it here. It stays on your phone.")
+                TextButton(onClick = { open("https://console.anthropic.com/settings/keys") }) { Text("Get a Claude API key →") }
+            }
+
+            Section("AI model · খরচ / cost") {
+                Prefs.MODELS.forEach { m ->
+                    Row(Modifier.fillMaxWidth().clickable { vm.model = m.id }, verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = vm.model == m.id, onClick = { vm.model = m.id })
+                        Column {
+                            Text(m.label, fontSize = 15.sp)
+                            Text(m.cost, fontSize = 12.sp, color = MarinGold)
                         }
-                    },
-                )
-                Hint("মারিনের মস্তিষ্ক Claude AI। console.anthropic.com থেকে একটি API key তৈরি করে এখানে পেস্ট করুন। Key শুধু আপনার ফোনেই থাকে।\nMarin's brain is Claude. Create a key at console.anthropic.com and paste it here. It stays on your phone.")
-                TextButton(onClick = {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://console.anthropic.com/settings/keys")))
-                }) { Text("Get an API key →") }
+                    }
+                }
+                Hint("কম খরচে চালাতে Haiku বেছে নিন — কথাবার্তার জন্য যথেষ্ট ভালো। Prompt caching চালু আছে, তাই পুরোনো কথা আবার পাঠাতে খরচ অনেক কম।\nFor the lowest cost choose Haiku. Prompt caching is on, so the conversation history is billed at a tenth of the price.")
             }
 
             Section("Your name / আপনার নাম") {
@@ -107,44 +107,62 @@ fun SettingsScreen(vm: MarinViewModel) {
             }
 
             Section("Voice / কণ্ঠ") {
-                SwitchRow("Marin speaks her replies / কথা বলবে", vm.voiceEnabled) { vm.voiceEnabled = it }
-                SwitchRow("Hands-free talk (mic opens after she speaks)", vm.autoListen) { vm.autoListen = it }
-                Text("Pitch (sweetness): ${"%.2f".format(vm.pitch)}", fontSize = 14.sp)
-                Slider(value = vm.pitch, onValueChange = { vm.pitch = it }, valueRange = 0.7f..1.6f)
-                Text("Speed: ${"%.2f".format(vm.speechRate)}", fontSize = 14.sp)
-                Slider(value = vm.speechRate, onValueChange = { vm.speechRate = it }, valueRange = 0.6f..1.5f)
+                RadioRow("Phone voice (free) · ফোনের কণ্ঠ", vm.voiceEngine == VoiceEngine.PHONE) { vm.voiceEngine = VoiceEngine.PHONE }
+                RadioRow("Azure neural voice — most beautiful Bangla ✨", vm.voiceEngine == VoiceEngine.AZURE) { vm.voiceEngine = VoiceEngine.AZURE }
 
-                VoicePicker(
-                    title = "Bangla voice / বাংলা কণ্ঠ",
-                    names = vm.voice.voicesFor(true).map { it.name },
-                    selected = vm.banglaVoice,
-                    onSelect = { vm.banglaVoice = it },
-                    onTest = { vm.testVoice(true) },
-                )
-                VoicePicker(
-                    title = "English voice",
-                    names = vm.voice.voicesFor(false).map { it.name },
-                    selected = vm.englishVoice,
-                    onSelect = { vm.englishVoice = it },
-                    onTest = { vm.testVoice(false) },
-                )
-                if (vm.voiceReady && vm.voice.voicesFor(true).isEmpty()) {
-                    Hint("এই ফোনে বাংলা কণ্ঠ পাওয়া যায়নি। Google Text-to-Speech-এ বাংলা (Bangladesh) voice ডাউনলোড করুন।\nNo Bangla voice found. Install the Bangla voice in Google Text-to-Speech.")
-                }
-                OutlinedButton(onClick = {
-                    try {
-                        context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
-                    } catch (e: Exception) {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.tts")))
+                if (vm.voiceEngine == VoiceEngine.AZURE) {
+                    Hint("Microsoft Azure-এর 'Nabanita' কণ্ঠ সবচেয়ে স্বাভাবিক ও মিষ্টি বাংলা বলে। Azure-এর Free (F0) Speech resource-এ প্রতি মাসে ৫ লাখ অক্ষর ফ্রি। portal.azure.com → Create 'Speech service' → Keys and Endpoint থেকে Key আর Region কপি করুন।\nAzure's free tier gives 500,000 characters a month. Create a Speech service, then copy its Key and Region here.")
+                    SecretField(vm.azureKey, { vm.azureKey = it }, "Azure Speech key")
+                    OutlinedTextField(
+                        value = vm.azureRegion,
+                        onValueChange = { vm.azureRegion = it },
+                        label = { Text("Region (e.g. southeastasia, eastus)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextButton(onClick = { open("https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices") }) {
+                        Text("Create a free Azure Speech key →")
                     }
-                }) { Text("Download more voices / আরও কণ্ঠ") }
-                Hint("সবচেয়ে সুন্দর কণ্ঠের জন্য Google Speech Services (Google TTS) ব্যবহার করুন এবং বিভিন্ন voice 'Test' করে দেখুন।\nFor the nicest voice use Google Speech Services and try each voice with Test.")
+                    Picker(
+                        "Bangla voice",
+                        Prefs.AZURE_BANGLA,
+                        vm.azureBanglaVoice,
+                        { vm.azureBanglaVoice = it },
+                        { vm.testVoice(true) },
+                    )
+                    Picker(
+                        "English voice",
+                        Prefs.AZURE_ENGLISH,
+                        vm.azureEnglishVoice,
+                        { vm.azureEnglishVoice = it },
+                        { vm.testVoice(false) },
+                    )
+                } else {
+                    val bn = vm.voice.phone.voicesFor(true).map { it.name }
+                    val en = vm.voice.phone.voicesFor(false).map { it.name }
+                    Picker("Bangla voice / বাংলা কণ্ঠ", listOf("" to "Auto (best female voice)") + bn.mapIndexed { i, n -> n to "${i + 1}. $n" }, vm.banglaVoice, { vm.banglaVoice = it }, { vm.testVoice(true) })
+                    Picker("English voice", listOf("" to "Auto (best female voice)") + en.mapIndexed { i, n -> n to "${i + 1}. $n" }, vm.englishVoice, { vm.englishVoice = it }, { vm.testVoice(false) })
+                    if (vm.voice.phone.isReady && bn.isEmpty()) {
+                        Hint("এই ফোনে বাংলা কণ্ঠ নেই। নিচের বোতাম চেপে Google Text-to-Speech-এ 'বাংলা (বাংলাদেশ)' ডাউনলোড করুন।\nNo Bangla voice on this phone — download 'Bangla (Bangladesh)' in Google Text-to-Speech.")
+                    }
+                    OutlinedButton(onClick = {
+                        try {
+                            context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
+                        } catch (e: Exception) {
+                            open("market://details?id=com.google.android.tts")
+                        }
+                    }) { Text("Download more phone voices") }
+                }
+
+                Text("Pitch (sweetness): ${"%.2f".format(vm.pitch)}", fontSize = 14.sp)
+                Slider(value = vm.pitch, onValueChange = { vm.pitch = it }, valueRange = 0.8f..1.5f)
+                Text("Speed: ${"%.2f".format(vm.speechRate)}", fontSize = 14.sp)
+                Slider(value = vm.speechRate, onValueChange = { vm.speechRate = it }, valueRange = 0.7f..1.4f)
             }
 
-            Section("AI model") {
-                Prefs.MODELS.forEach { (id, label) ->
-                    RadioRow(label, vm.model == id) { vm.model = id }
-                }
+            Section("Talking") {
+                SwitchRow("Hands-free: listen again after she speaks", vm.autoListen) { vm.autoListen = it }
+                SwitchRow("Show subtitles of what she says", vm.showSubtitles) { vm.showSubtitles = it }
             }
 
             Button(onClick = back, modifier = Modifier.fillMaxWidth().height(50.dp)) {
@@ -153,6 +171,25 @@ fun SettingsScreen(vm: MarinViewModel) {
             Spacer(Modifier.height(24.dp))
         }
     }
+}
+
+@Composable
+private fun SecretField(value: String, onChange: (String) -> Unit, label: String) {
+    var show by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+        visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        trailingIcon = {
+            IconButton(onClick = { show = !show }) {
+                Icon(if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, contentDescription = null)
+            }
+        },
+    )
 }
 
 @Composable
@@ -197,10 +234,11 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
     }
 }
 
+/** A dropdown of (value, label) options with a Test button. */
 @Composable
-private fun VoicePicker(
+private fun Picker(
     title: String,
-    names: List<String>,
+    options: List<Pair<String, String>>,
     selected: String,
     onSelect: (String) -> Unit,
     onTest: () -> Unit,
@@ -209,12 +247,11 @@ private fun VoicePicker(
     Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedButton(onClick = { open = true }, modifier = Modifier.weight(1f)) {
-            Text(selected.ifBlank { "Auto (best female voice)" }, maxLines = 1)
+            Text(options.firstOrNull { it.first == selected }?.second ?: selected.ifBlank { "Auto" }, maxLines = 1)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(text = { Text("Auto (best female voice)") }, onClick = { onSelect(""); open = false })
-            names.forEachIndexed { i, n ->
-                DropdownMenuItem(text = { Text("${i + 1}. $n") }, onClick = { onSelect(n); open = false })
+            options.forEach { (value, label) ->
+                DropdownMenuItem(text = { Text(label) }, onClick = { onSelect(value); open = false })
             }
         }
         Spacer(Modifier.width(8.dp))

@@ -1,0 +1,202 @@
+package com.marin.talkingai.voice
+
+import android.content.Context
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+class VoiceException(message: String) : Exception(message)
+
+/** Turns a sentence into a WAV file. */
+interface Synth {
+    suspend fun synth(text: String, bangla: Boolean, mood: String, out: File): Boolean
+}
+
+/** The phone's own text-to-speech engine (free, works offline with Google TTS). */
+class PhoneSynth(context: Context) : Synth {
+    var pitch = 1.12f
+    var rate = 1.0f
+    var banglaVoiceName = ""
+    var englishVoiceName = ""
+
+    private val ready = CompletableDeferred<Boolean>()
+    @Volatile private var readyFlag = false
+    private val pending = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+    private var counter = 0
+
+    private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status -> onInit(status) }
+
+    private fun onInit(status: Int) {
+        val ok = status == TextToSpeech.SUCCESS
+        if (ok) {
+            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {
+                    pending.remove(utteranceId)?.complete(true)
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    pending.remove(utteranceId)?.complete(false)
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    pending.remove(utteranceId)?.complete(false)
+                }
+            })
+        }
+        readyFlag = ok
+        ready.complete(ok)
+    }
+
+    val isReady: Boolean get() = readyFlag
+
+    override suspend fun synth(text: String, bangla: Boolean, mood: String, out: File): Boolean {
+        if (!ready.await()) return false
+        val id = "marin-${counter++}"
+        val done = CompletableDeferred<Boolean>()
+        pending[id] = done
+        withContext(Dispatchers.Main) {
+            val voice = pickVoice(bangla)
+            if (voice != null) tts.voice = voice else tts.language = if (bangla) BANGLA else ENGLISH
+            tts.setPitch(pitch + moodPitch(mood))
+            tts.setSpeechRate(rate)
+            if (tts.synthesizeToFile(text, Bundle(), out, id) != TextToSpeech.SUCCESS) {
+                pending.remove(id)
+                done.complete(false)
+            }
+        }
+        return withTimeoutOrNull(30_000) { done.await() } ?: false
+    }
+
+    /** Voices available on this phone for a language, best first. */
+    fun voicesFor(bangla: Boolean): List<Voice> {
+        if (!isReady) return emptyList()
+        val lang = if (bangla) "bn" else "en"
+        return try {
+            (tts.voices ?: emptySet())
+                .filter { it.locale.language == lang && !it.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) }
+                .sortedWith(compareByDescending<Voice> { femaleScore(it) }.thenByDescending { it.quality }.thenBy { it.name })
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun pickVoice(bangla: Boolean): Voice? {
+        val list = voicesFor(bangla)
+        if (list.isEmpty()) return null
+        val preferred = if (bangla) banglaVoiceName else englishVoiceName
+        if (preferred.isNotBlank()) list.firstOrNull { it.name == preferred }?.let { return it }
+        val country = if (bangla) "BD" else "US"
+        return list.firstOrNull { it.locale.country.equals(country, true) && femaleScore(it) > 0 }
+            ?: list.firstOrNull { femaleScore(it) > 0 }
+            ?: list.firstOrNull { it.locale.country.equals(country, true) }
+            ?: list.first()
+    }
+
+    /** Android doesn't expose voice gender, so use known Google TTS female voice ids. */
+    private fun femaleScore(v: Voice): Int {
+        val n = v.name.lowercase()
+        if (n.contains("male") && !n.contains("female")) return -1
+        if (n.contains("female")) return 3
+        return if (FEMALE_HINTS.any { n.contains(it) }) 2 else 0
+    }
+
+    fun shutdown() {
+        tts.stop()
+        tts.shutdown()
+    }
+
+    companion object {
+        val BANGLA: Locale = Locale("bn", "BD")
+        val ENGLISH: Locale = Locale.US
+        private val FEMALE_HINTS = listOf(
+            "en-us-x-sfg", "en-us-x-tpc", "en-us-x-iog", "en-us-x-tpf",
+            "en-gb-x-gba", "en-gb-x-gbc", "en-gb-x-gbg", "en-in-x-ahp", "en-in-x-cxx",
+            "en-au-x-aua", "en-au-x-auc",
+            "bn-bd-x-ban", "bn-in-x-bnf", "bn-in-x-bnx", "bn-in-x-bin",
+        )
+
+        fun moodPitch(mood: String) = when (mood) {
+            "excited", "happy", "playful", "surprised" -> 0.04f
+            "sad" -> -0.06f
+            "shy", "love" -> 0.02f
+            else -> 0f
+        }
+    }
+}
+
+/**
+ * Microsoft Azure neural voices — much more natural, especially for Bangla
+ * (bn-BD-NabanitaNeural). Azure's free tier includes 500,000 characters a month.
+ */
+class AzureSynth : Synth {
+    var key = ""
+    var region = "southeastasia"
+    var banglaVoice = "bn-BD-NabanitaNeural"
+    var englishVoice = "en-US-AvaNeural"
+    var pitch = 1.12f
+    var rate = 1.0f
+
+    override suspend fun synth(text: String, bangla: Boolean, mood: String, out: File): Boolean = withContext(Dispatchers.IO) {
+        if (key.isBlank()) throw VoiceException("Azure key missing")
+        val voice = if (bangla) banglaVoice else englishVoice
+        val lang = voice.substring(0, 5)
+        val pitchPct = ((pitch - 1f) * 50f + PhoneSynth.moodPitch(mood) * 100f).toInt()
+        val ratePct = ((rate - 1f) * 100f).toInt()
+        val style = azureStyle(mood)
+        val inner = "<prosody pitch=\"${signed(pitchPct)}%\" rate=\"${signed(ratePct)}%\">${escape(text)}</prosody>"
+        val body = if (!bangla && style != null) {
+            "<mstts:express-as style=\"$style\">$inner</mstts:express-as>"
+        } else inner
+        val ssml = "<speak version=\"1.0\" xmlns=\"http://www.w3.org/2001/10/synthesis\" " +
+            "xmlns:mstts=\"https://www.w3.org/2001/mstts\" xml:lang=\"$lang\">" +
+            "<voice name=\"$voice\">$body</voice></speak>"
+
+        val conn = URL("https://$region.tts.speech.microsoft.com/cognitiveservices/v1").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            conn.doOutput = true
+            conn.setRequestProperty("Ocp-Apim-Subscription-Key", key)
+            conn.setRequestProperty("Content-Type", "application/ssml+xml")
+            conn.setRequestProperty("X-Microsoft-OutputFormat", "riff-24khz-16bit-mono-pcm")
+            conn.setRequestProperty("User-Agent", "MarinAI")
+            conn.outputStream.use { it.write(ssml.toByteArray(Charsets.UTF_8)) }
+            when (val code = conn.responseCode) {
+                200 -> {
+                    conn.inputStream.use { input -> out.outputStream().use { input.copyTo(it) } }
+                    true
+                }
+                401, 403 -> throw VoiceException("Azure key or region is wrong ($code)")
+                429 -> throw VoiceException("Azure free limit reached for now (429)")
+                else -> throw VoiceException("Azure voice error $code")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun signed(v: Int) = if (v >= 0) "+$v" else "$v"
+
+    private fun azureStyle(mood: String) = when (mood) {
+        "happy", "excited", "playful" -> "cheerful"
+        "sad" -> "sad"
+        "love", "shy" -> "friendly"
+        else -> null
+    }
+
+    private fun escape(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("\"", "&quot;").replace("'", "&apos;")
+}
