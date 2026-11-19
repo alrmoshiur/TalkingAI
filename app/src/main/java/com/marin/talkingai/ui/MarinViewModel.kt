@@ -149,6 +149,43 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Details of the last crash or serious error, if any (shown in Settings). */
+    var problemReport by mutableStateOf(com.marin.talkingai.data.CrashLog.read(app))
+        private set
+
+    fun refreshProblemReport() {
+        problemReport = com.marin.talkingai.data.CrashLog.read(getApplication<Application>())
+    }
+
+    fun clearProblemReport() {
+        com.marin.talkingai.data.CrashLog.clear(getApplication<Application>())
+        problemReport = null
+    }
+
+    /** Say hello once when the app opens. */
+    fun greetOnce() {
+        if (greeted) return
+        greeted = true
+        if (problemReport != null) showNotice("আগের বার একটা সমস্যা হয়েছিল। Settings → Problem report দেখুন · A problem report is waiting in Settings", 8000)
+        viewModelScope.launch {
+            delay(1200)
+            if (phase != Phase.IDLE) return@launch
+            val greeting = when {
+                messages.isEmpty() -> "হাই! আমি মারিন। তোমার সাথে পরিচিত হয়ে খুব ভালো লাগছে! তোমার নাম কী?"
+                prefs.userName.isNotBlank() -> "${prefs.userName}! তুমি এসেছ! আজ কেমন আছ?"
+                else -> "আবার দেখা হলো! আজ কেমন আছ?"
+            }
+            if (messages.isEmpty()) {
+                messages += ChatMessage(fromUser = false, text = greeting)
+                store.saveMessages(messages)
+            }
+            mood = "happy"
+            lastReply = greeting
+            if (prefs.apiKey.isBlank()) stoppedByUser = true // don't open the mic before setup
+            voice.speak(greeting, mood)
+        }
+    }
+
     // ---------- talking ----------
 
     /** The big button: listen, finish listening, or interrupt Marin and listen. */
