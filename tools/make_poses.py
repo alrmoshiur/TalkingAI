@@ -158,7 +158,12 @@ for char, poses in CHARACTERS.items():
             previews.append((name + "_blink", pv))
 
     # --- mouth ---
-    if p["mouth"]:
+    if p["mouth"] and p["mouth"][5] == "draw":
+        # Keep her own drawn smile; the app opens a small mouth inside it while she talks.
+        cx, cy, rx, ry, rot, mode, top = p["mouth"]
+        entry["mouth"] = (sc(cx), sc(cy), rot, mode, 0.0)
+        entry["mouthW"] = sc(rx) * 2
+    elif p["mouth"]:
         cx, cy, rx, ry, rot, mode, top = p["mouth"]
         pts = ellipse_pts(sc(cx), sc(cy), sc(rx) * 1.15, sc(ry) * 1.25, rot)
         mm = Image.new("L", (W, H), 0); ImageDraw.Draw(mm).polygon(pts, fill=255)
@@ -212,9 +217,10 @@ for char in CHARACTERS:
             parts += [f"blink = R.drawable.{r}_blink", f"blinkX = {e['blink'][0]}f", f"blinkY = {e['blink'][1]}f"]
         if "mouth" in e:
             mx, my, rot, mode, top = e["mouth"]
-            parts += [f"clean = R.drawable.{r}_clean", f"cleanX = {e['clean'][0]}f", f"cleanY = {e['clean'][1]}f",
-                      f"mouthX = {f(mx)}", f"mouthY = {f(my)}", f"mouthRot = {f(rot)}", f"squash = {'true' if mode == 'squash' else 'false'}",
-                      f"mouthTop = {f(top)}"]
+            if "clean" in e:
+                parts += [f"clean = R.drawable.{r}_clean", f"cleanX = {e['clean'][0]}f", f"cleanY = {e['clean'][1]}f"]
+            parts += [f"mouthX = {f(mx)}", f"mouthY = {f(my)}", f"mouthRot = {f(rot)}", f"squash = {'true' if mode == 'squash' else 'false'}",
+                      f"mouthTop = {f(top)}", f"mouthW = {f(e.get('mouthW', 0.0))}", "hasMouth = true"]
             if "cut" in e:
                 parts += [f"cut = R.drawable.{r}_mouth", f"cutX = {e['cut'][0]}f", f"cutY = {e['cut'][1]}f"]
         lines.append("    PoseSpec(" + ", ".join(parts) + "),")

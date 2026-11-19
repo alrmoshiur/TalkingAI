@@ -387,22 +387,62 @@ private fun DrawScope.drawPose(p: PoseArt, an: Animator, mood: String, am: Float
     }) {
         drawImage(p.image, alpha = am)
         val ma = an.mouthAlpha * am
-        if (ma > 0.01f && p.clean != null) {
+        val cut = p.cut
+        if (ma > 0.01f && sp.squash && p.clean != null && cut != null) {
+            // Her own open mouth, opened and closed with the voice.
             drawImage(p.clean, Offset(sp.cleanX, sp.cleanY), alpha = ma)
-            val cut = p.cut
-            if (sp.squash && cut != null) {
-                // Her own drawn mouth, opened and closed with the voice.
-                val f = 0.16f + 0.84f * an.mouthOpen
-                withTransform({ scale(1f + 0.08f * (an.mouthWide - 0.4f), f, Offset(sp.mouthX, sp.mouthTop)) }) {
-                    drawImage(cut, Offset(sp.cutX, sp.cutY), alpha = ma)
-                }
-            } else {
-                drawMouth(an.mouthOpen, an.mouthWide, ma, mood, Offset(sp.mouthX, sp.mouthY), sp.mouthRot, sp.mouthScale)
+            val f = 0.16f + 0.84f * an.mouthOpen
+            withTransform({ scale(1f + 0.08f * (an.mouthWide - 0.4f), f, Offset(sp.mouthX, sp.mouthTop)) }) {
+                drawImage(cut, Offset(sp.cutX, sp.cutY), alpha = ma)
             }
+        } else if (ma > 0.01f && sp.hasMouth && sp.mouthW > 0f) {
+            // Keep her drawn smile and open the lips inside it.
+            drawInnerMouth(an.mouthOpen, an.mouthWide, ma, Offset(sp.mouthX, sp.mouthY), sp.mouthRot, sp.mouthW)
         }
         val blink = p.blink
         val closed = an.eyesClosed.coerceIn(0f, 1f)
         if (blink != null && closed > 0.02f) drawImage(blink, Offset(sp.blinkX, sp.blinkY), alpha = closed * am)
+    }
+}
+
+/**
+ * A small opening between her lips, sized to her own smile, so the face keeps
+ * the artist's mouth shape and just opens with each syllable.
+ */
+private fun DrawScope.drawInnerMouth(open: Float, wide: Float, alpha: Float, at: Offset, rot: Float, smileW: Float) {
+    val w = smileW * (0.40f + 0.14f * wide) * (0.85f + 0.15f * open)
+    val h = smileW * 0.40f * open * (1f - 0.35f * wide)
+    if (h < 1.2f) return
+    withTransform({
+        translate(at.x, at.y)
+        rotate(rot, Offset.Zero)
+    }) {
+        val top = -h * 0.12f
+        val shape = Path().apply {
+            moveTo(-w / 2, top)
+            cubicTo(-w * 0.2f, top - h * 0.08f, w * 0.2f, top - h * 0.08f, w / 2, top)
+            cubicTo(w * 0.42f, top + h * 1.1f, -w * 0.42f, top + h * 1.1f, -w / 2, top)
+            close()
+        }
+        drawPath(shape, Color(0xFF5E2129), alpha = alpha)
+        clipPath(shape) {
+            val tw = w * 0.6f
+            drawOval(
+                Color(0xFFD9707F),
+                topLeft = Offset(-tw / 2, top + h * 0.5f),
+                size = androidx.compose.ui.geometry.Size(tw, h * 0.9f),
+                alpha = alpha,
+            )
+            if (open > 0.55f) {
+                drawRect(
+                    Color(0xFFF7F2EE),
+                    topLeft = Offset(-w * 0.32f, top - 2f),
+                    size = androidx.compose.ui.geometry.Size(w * 0.64f, h * 0.16f + 1f),
+                    alpha = alpha * 0.9f,
+                )
+            }
+        }
+        drawPath(shape, Color(0xFF3E1A1C), alpha = alpha * 0.55f, style = Stroke(width = 1.6f))
     }
 }
 

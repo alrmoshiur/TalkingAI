@@ -35,6 +35,9 @@ internal data class PoseSpec(
     val cut: Int = 0,
     val cutX: Float = 0f,
     val cutY: Float = 0f,
+    /** Width of her drawn smile (poses that keep their own mouth). */
+    val mouthW: Float = 0f,
+    val hasMouth: Boolean = false,
 )
 
 internal class PoseArt(
