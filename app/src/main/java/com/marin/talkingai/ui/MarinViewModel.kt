@@ -80,15 +80,18 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     var englishVoice by mutableStateOf(prefs.englishVoice)
     var azureKey by mutableStateOf(prefs.azureKey)
     var azureRegion by mutableStateOf(prefs.azureRegion)
-    var azureBanglaVoice by mutableStateOf(prefs.azureBanglaVoice)
-    var azureEnglishVoice by mutableStateOf(prefs.azureEnglishVoice)
+    /** The character on screen (Marin or Shinobu). */
+    internal var character by mutableStateOf(Characters.byId(prefs.character))
+        private set
+    var azureBanglaVoice by mutableStateOf(prefs.azureBangla(character.id, character.azureBangla))
+    var azureEnglishVoice by mutableStateOf(prefs.azureEnglish(character.id, character.azureEnglish))
     var model by mutableStateOf(prefs.model)
 
     val daysTogether: Long
         get() = TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis() - prefs.firstMetAt) + 1
 
     init {
-        messages.addAll(store.loadMessages())
+        messages.addAll(store.loadMessages(character.id))
         memories.addAll(store.loadMemories())
         applyVoiceSettings()
 
@@ -106,7 +109,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         voice.onMood = { m -> mood = m }
         voice.onVoiceError = { showNotice(it, 7000) }
         // If she couldn't speak at all, at least show what she said.
-        voice.onUnspoken = { text -> showNotice("মারিন: $text", 12000) }
+        voice.onUnspoken = { text -> showNotice("${character.nameBn}: $text", 12000) }
 
         val onLevel: (Float) -> Unit = { micLevel = it }
         val onPartial: (String) -> Unit = { heardText = it }
@@ -164,6 +167,30 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         problemReport = null
     }
 
+    /** Switch to another character: her own conversation, voice and pictures. */
+    internal fun switchCharacter(c: Character) {
+        if (c.id == character.id) return
+        requestId++
+        stoppedByUser = true
+        voice.stop()
+        ears.stop()
+        cloudEars.stop()
+        store.saveMessages(character.id, messages)
+        character = c
+        prefs.character = c.id
+        messages.clear()
+        messages.addAll(store.loadMessages(c.id))
+        azureBanglaVoice = prefs.azureBangla(c.id, c.azureBangla)
+        azureEnglishVoice = prefs.azureEnglish(c.id, c.azureEnglish)
+        applyVoiceSettings()
+        phase = Phase.IDLE
+        mood = "happy"
+        heardText = ""
+        lastReply = ""
+        greeted = false
+        greetOnce()
+    }
+
     /** Say hello once when the app opens. */
     fun greetOnce() {
         if (greeted) return
@@ -172,14 +199,14 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             delay(1200)
             if (phase != Phase.IDLE) return@launch
+            val c = character
             val greeting = when {
-                messages.isEmpty() -> "হাই! আমি মারিন। তোমার সাথে পরিচিত হয়ে খুব ভালো লাগছে! তোমার নাম কী?"
-                prefs.userName.isNotBlank() -> "${prefs.userName}! তুমি এসেছ! আজ কেমন আছ?"
-                else -> "আবার দেখা হলো! আজ কেমন আছ?"
+                messages.isEmpty() -> c.greetingNew
+                else -> c.greetingBack.format(prefs.userName.ifBlank { "বন্ধু" })
             }
             if (messages.isEmpty()) {
                 messages += ChatMessage(fromUser = false, text = greeting)
-                store.saveMessages(messages)
+                store.saveMessages(character.id, messages)
             }
             mood = "happy"
             lastReply = greeting
@@ -280,7 +307,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         ears.stop()
         cloudEars.stop()
         messages += ChatMessage(fromUser = true, text = clean)
-        store.saveMessages(messages)
+        store.saveMessages(character.id, messages)
         phase = Phase.THINKING
         mood = "thinking"
         val myId = ++requestId
@@ -318,11 +345,12 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
                             firstMetAt = prefs.firstMetAt,
                             onMood = onMoodCb,
                             onSentence = onSentenceCb,
+                            persona = character.persona,
                         )
                     }
                 } ?: throw MarinException("উত্তর আসতে অনেক দেরি হচ্ছে। ইন্টারনেট দেখে আবার চেষ্টা করুন · No reply in time — check the internet and try again.")
                 messages += ChatMessage(fromUser = false, text = reply.text)
-                store.saveMessages(messages)
+                store.saveMessages(character.id, messages)
                 addMemories(reply.newMemories, taughtByUser = false)
                 mood = reply.mood
                 lastReply = reply.text
@@ -366,7 +394,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         requestId++
         // Drop the unanswered message so it isn't sent twice next time.
         if (messages.lastOrNull()?.fromUser == true) messages.removeAt(messages.lastIndex)
-        store.saveMessages(messages)
+        store.saveMessages(character.id, messages)
         mood = "sad"
         phase = Phase.IDLE
         heardText = ""
@@ -412,7 +440,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     fun clearConversation() {
         stopSpeaking()
         messages.clear()
-        store.saveMessages(messages)
+        store.saveMessages(character.id, messages)
     }
 
     // ---------- settings ----------
@@ -455,8 +483,8 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         prefs.englishVoice = englishVoice
         prefs.azureKey = azureKey
         prefs.azureRegion = azureRegion
-        prefs.azureBanglaVoice = azureBanglaVoice
-        prefs.azureEnglishVoice = azureEnglishVoice
+        prefs.setAzureBangla(character.id, azureBanglaVoice)
+        prefs.setAzureEnglish(character.id, azureEnglishVoice)
         prefs.model = model
         prefs.dialogMic = useDialogMic
         applyVoiceSettings()
@@ -483,8 +511,8 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun applyVoiceSettings(fromState: Boolean = false) {
-        val p = if (fromState) pitch else prefs.pitch
-        val r = if (fromState) speechRate else prefs.speechRate
+        val p = (if (fromState) pitch else prefs.pitch) + character.pitchShift
+        val r = (if (fromState) speechRate else prefs.speechRate) + character.rateShift
         voice.phone.pitch = p
         voice.phone.rate = r
         voice.phone.banglaVoiceName = if (fromState) banglaVoice else prefs.banglaVoice
@@ -493,8 +521,8 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         voice.azure.rate = r
         voice.azure.key = (if (fromState) azureKey else prefs.azureKey).trim()
         voice.azure.region = (if (fromState) azureRegion else prefs.azureRegion).trim().lowercase()
-        voice.azure.banglaVoice = if (fromState) azureBanglaVoice else prefs.azureBanglaVoice
-        voice.azure.englishVoice = if (fromState) azureEnglishVoice else prefs.azureEnglishVoice
+        voice.azure.banglaVoice = if (fromState) azureBanglaVoice else prefs.azureBangla(character.id, character.azureBangla)
+        voice.azure.englishVoice = if (fromState) azureEnglishVoice else prefs.azureEnglish(character.id, character.azureEnglish)
         // With an Azure key, both her voice and her hearing use Azure (works on every phone).
         voice.useAzure = voice.azure.key.isNotBlank()
         cloudEars.key = voice.azure.key

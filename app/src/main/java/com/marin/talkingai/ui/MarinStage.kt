@@ -140,7 +140,8 @@ private class Animator {
 }
 
 @Composable
-fun MarinStage(
+internal fun MarinStage(
+    character: Character,
     phase: Phase,
     mood: String,
     mouth: () -> Pair<Float, Float>,
@@ -148,7 +149,11 @@ fun MarinStage(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val art by produceState<StageArt?>(null) {
+    val art by produceState<StageArt?>(null, character.hasRiggedBase) {
+        if (!character.hasRiggedBase) {
+            value = null
+            return@produceState
+        }
         value = withContext(Dispatchers.Default) {
             try {
                 StageArt.load(context)
@@ -159,8 +164,8 @@ fun MarinStage(
         }
     }
     val anim = remember { Animator() }
-    val bank = remember { PoseBank(context) }
-    val director = remember { PoseDirector() }
+    val bank = remember(character.id) { PoseBank(context, character.poses) }
+    val director = remember(character.id) { PoseDirector(character) }
     var frame by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) {
         while (true) withFrameNanos { frame = it }
@@ -170,7 +175,12 @@ fun MarinStage(
         val now = frame
         val a = art
         drawRect(NightBrown)
-        if (a == null || now == 0L) return@Canvas
+        if (now == 0L) return@Canvas
+        if (character.hasRiggedBase && a == null) return@Canvas
+        if (!character.hasRiggedBase && !bank.has(character.basePose)) {
+            bank.request(character.basePose)
+            return@Canvas
+        }
         val dt = if (anim.last == 0L) 0.016f else ((now - anim.last) / 1e9f).coerceIn(0f, 0.1f)
         anim.last = now
         anim.t += dt
@@ -179,7 +189,11 @@ fun MarinStage(
         if (director.justSwitched) anim.bounceV -= 45f
         fun drawId(id: String, alpha: Float) {
             val pose = if (id == PoseBank.BASE) null else bank.get(id)
-            if (pose != null) drawPose(pose, anim, mood, alpha) else drawMarin(a, anim, mood, alpha)
+            when {
+                pose != null -> drawPose(pose, anim, mood, alpha)
+                a != null -> drawMarin(a, anim, mood, alpha)
+                else -> bank.get(character.basePose)?.let { drawPose(it, anim, mood, alpha) }
+            }
         }
         val prev = director.previous
         if (prev != null && director.fade < 1f) {

@@ -146,14 +146,14 @@ fun SettingsScreen(vm: MarinViewModel) {
                     Text("✓ Azure চালু — কণ্ঠ ও শোনা দুটোই Azure দিয়ে হবে", color = Color(0xFF8BE39A), fontSize = 13.sp)
                 }
                 Picker(
-                    "Bangla voice",
+                    "Bangla voice for ${vm.character.nameBn}",
                     Prefs.AZURE_BANGLA,
                     vm.azureBanglaVoice,
                     { vm.azureBanglaVoice = it },
                     { vm.testVoice(true) },
                 )
                 Picker(
-                    "English voice",
+                    "English voice for ${vm.character.nameBn}",
                     Prefs.AZURE_ENGLISH,
                     vm.azureEnglishVoice,
                     { vm.azureEnglishVoice = it },

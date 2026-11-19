@@ -27,10 +27,14 @@ data class Memory(
  * the app's private storage, so they survive app restarts and updates.
  */
 class ChatStore(context: Context) {
-    private val chatFile = File(context.filesDir, "chat_history.json")
+    private val dir = context.filesDir
+
+    /** Each character has her own conversation; memories about the user are shared. */
+    private fun chatFile(characterId: String) =
+        File(dir, if (characterId == "marin") "chat_history.json" else "chat_history_$characterId.json")
     private val memoryFile = File(context.filesDir, "memories.json")
 
-    fun loadMessages(): List<ChatMessage> = readArray(chatFile).map {
+    fun loadMessages(characterId: String): List<ChatMessage> = readArray(chatFile(characterId)).map {
         ChatMessage(
             id = it.optString("id"),
             fromUser = it.optBoolean("user"),
@@ -39,12 +43,12 @@ class ChatStore(context: Context) {
         )
     }
 
-    fun saveMessages(list: List<ChatMessage>) {
+    fun saveMessages(characterId: String, list: List<ChatMessage>) {
         val arr = JSONArray()
         list.filter { !it.isError }.forEach {
             arr.put(JSONObject().put("id", it.id).put("user", it.fromUser).put("text", it.text).put("time", it.time))
         }
-        writeAtomic(chatFile, arr.toString())
+        writeAtomic(chatFile(characterId), arr.toString())
     }
 
     fun loadMemories(): List<Memory> = readArray(memoryFile).map {

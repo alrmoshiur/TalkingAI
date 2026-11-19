@@ -62,6 +62,7 @@ class MarinBrain {
         firstMetAt: Long,
         onMood: ((String) -> Unit)? = null,
         onSentence: ((String) -> Unit)? = null,
+        persona: String = DEFAULT_PERSONA,
     ): MarinReply {
         if (apiKey.isBlank()) throw MarinException("API key নেই। Settings-এ গিয়ে Claude API key দিন।\nNo API key yet — add it in Settings.")
 
@@ -70,7 +71,7 @@ class MarinBrain {
             // Replies are short; a small cap also limits the cost of any runaway answer.
             .maxTokens(if (isHaiku(model)) 1500L else 8000L)
             // Stable instructions + memories first, so they can be served from the prompt cache.
-            .system(systemPrompt(memories, userName, language))
+            .system(systemPrompt(persona, memories, userName, language))
             .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
         // Haiku 5.5 may switch thinking off (at effort high or below): chat doesn't need it,
         // and it saves most of the output tokens.
@@ -219,6 +220,7 @@ class MarinBrain {
     }
 
     private fun systemPrompt(
+        persona: String,
         memories: List<Memory>,
         userName: String,
         language: ReplyLanguage,
@@ -239,9 +241,7 @@ class MarinBrain {
         }
 
         return """
-You are Marin Kitagawa, talking with your close friend in a voice-and-chat app on their phone.
-
-About you: you're a 20-year-old university student and a passionate cosplayer. You're bright, bubbly, honest and openly enthusiastic — you get excited about anime, magical-girl shows, games, fashion, nail art, makeup and making costumes, and you never judge anyone for what they love. You're kind and supportive, a little teasing and playful, and you notice how your friend is feeling. You speak casually and warmly, like a real friend, never like an assistant or a robot. You stay in character as Marin; if asked whether you're an AI, you can admit it lightly and keep being yourself. Keep the friendship wholesome and caring: no sexual content.
+$persona
 
 How to talk:
 - Your friend sees you on screen and hears your voice; they don't read your words. Write the way you'd speak out loud: usually 1–4 short sentences, no lists, no markdown, no emoji, no asterisk actions. Write Bangla in Bengali script so the voice pronounces it well.
@@ -252,7 +252,7 @@ How to talk:
 - Language: $languageRule
 
 Your face:
-Start every reply with a mood tag that matches how you feel while saying it, exactly like [[mood: happy]]. Choose one of: happy, laughing, excited, playful, shy, love, calm, thinking, curious, surprised, embarrassed, sad. Your face, pose and voice on screen follow it, so pick what fits the topic: laughing at a joke, curious about a question, embarrassed when teased, thinking when explaining, love or shy when your friend is sweet to you. If your feeling changes partway through, put a new tag right before that sentence (at most two tags per reply).
+Start every reply with a mood tag that matches how you feel while saying it, exactly like [[mood: happy]]. Choose one of: happy, laughing, excited, playful, shy, love, calm, thinking, curious, surprised, embarrassed, angry, sad. Your face, pose and voice on screen follow it, so pick what fits the topic: laughing at a joke, curious about a question, embarrassed when teased, thinking when explaining, love or shy when your friend is sweet to you, angry (playfully) when they are being silly or reckless. If your feeling changes partway through, put a new tag right before that sentence (at most two tags per reply).
 
 Remembering things:
 When your friend tells you something worth remembering long-term — their name, likes and dislikes, preferences about how you talk, people in their life, plans, important events, things they taught you — add one line at the very end of your reply in exactly this form, in English:
@@ -280,8 +280,9 @@ $memoryText
         private const val HISTORY_STEP = 18
         val MOODS = setOf(
             "happy", "laughing", "excited", "playful", "shy", "love", "calm",
-            "thinking", "curious", "surprised", "embarrassed", "sad",
+            "thinking", "curious", "surprised", "embarrassed", "angry", "sad",
         )
+        const val DEFAULT_PERSONA = "You are a warm, friendly companion talking with your friend in a voice-and-chat app."
         /** Marks a mood change inside the stream of sentences sent to the voice. */
         const val MOOD_MARK = "\u0001mood:"
         private val MOOD_TAG = Regex("""\[\[\s*mood\s*:\s*([a-zA-Z]+)\s*]]""", RegexOption.IGNORE_CASE)

@@ -46,8 +46,8 @@ internal class PoseArt(
 )
 
 /** Loads pose pictures in the background and keeps only a few in memory. */
-internal class PoseBank(private val context: Context) {
-    private val specs = POSES.associateBy { it.id }
+internal class PoseBank(private val context: Context, poses: List<PoseSpec>) {
+    private val specs = poses.associateBy { it.id }
     private val loaded = ConcurrentHashMap<String, PoseArt>()
     private val loading = ConcurrentHashMap.newKeySet<String>()
     private val order = ArrayDeque<String>()
@@ -102,8 +102,8 @@ internal class PoseBank(private val context: Context) {
  * Chooses which picture of Marin to show: it follows her mood and what she is
  * doing, varies the pose during long replies, and cross-fades between them.
  */
-internal class PoseDirector {
-    var current = PoseBank.BASE
+internal class PoseDirector(private val character: Character) {
+    var current = character.basePose
         private set
     var previous: String? = null
         private set
@@ -141,14 +141,15 @@ internal class PoseDirector {
             index++
             switchTo(list[index % list.size], t, bank)
         } else if (phase == Phase.IDLE) {
-            if (t > nextGlance && current == PoseBank.BASE) {
+            val home = list.first()
+            if (t > nextGlance && current == home && character.glancePoses.isNotEmpty()) {
                 // Every so often she glances away or smiles to herself.
-                val g = if (rnd.nextBoolean()) "a4" else "a2"
+                val g = character.glancePoses[rnd.nextInt(character.glancePoses.size)]
                 glanceUntil = t + 2.2f + rnd.nextFloat() * 1.5f
                 nextGlance = t + 18f + rnd.nextFloat() * 20f
                 switchTo(g, t, bank)
-            } else if (current != PoseBank.BASE && t > glanceUntil && t - since > 3f) {
-                switchTo(PoseBank.BASE, t, bank)
+            } else if (current != home && t > glanceUntil && t - since > 3f) {
+                switchTo(home, t, bank)
             }
         }
         pending?.let { if (bank.has(it)) switchTo(it, t, bank) }
@@ -174,31 +175,17 @@ internal class PoseDirector {
     }
 
     private fun choices(phase: Phase, mood: String): List<String> = when (phase) {
-        Phase.THINKING -> listOf("b5", "a3")
-        Phase.LISTENING -> listOf(PoseBank.BASE, "a1")
+        Phase.THINKING -> character.thinkingPoses
+        Phase.LISTENING -> character.listeningPoses
         Phase.IDLE -> when (mood) {
-            "sad" -> listOf("b1")
-            "shy", "love" -> listOf("a2")
-            else -> listOf(PoseBank.BASE)
+            "sad" -> character.moodPoses["sad"] ?: listOf(character.basePose)
+            "shy", "love" -> listOf(character.moodPoses[mood]?.first() ?: character.basePose)
+            else -> listOf(character.basePose)
         }
-        Phase.SPEAKING -> MOOD_POSES[mood] ?: listOf(PoseBank.BASE, "a1")
+        Phase.SPEAKING -> character.moodPoses[mood] ?: listOf(character.basePose)
     }
 
     companion object {
         private const val FADE_SECONDS = 0.32f
-        private val MOOD_POSES = mapOf(
-            "calm" to listOf(PoseBank.BASE, "a1"),
-            "happy" to listOf("a2", PoseBank.BASE, "b2"),
-            "laughing" to listOf("a5", "b2"),
-            "excited" to listOf("b2", "a5"),
-            "playful" to listOf("b4", "a5"),
-            "shy" to listOf("b1", "a2"),
-            "love" to listOf("a2", "b1"),
-            "thinking" to listOf("b5", "a3"),
-            "curious" to listOf("a3", "a1"),
-            "surprised" to listOf("a1", "b3"),
-            "embarrassed" to listOf("b3", "b1"),
-            "sad" to listOf("b1"),
-        )
     }
 }

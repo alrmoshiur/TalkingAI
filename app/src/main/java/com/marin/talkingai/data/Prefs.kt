@@ -100,13 +100,23 @@ class Prefs(context: Context) {
         get() = str("azure_region", "southeastasia")
         set(v) = put("azure_region", v.lowercase())
 
-    var azureBanglaVoice: String
-        get() = str("azure_bn", AZURE_BANGLA.first().first)
-        set(v) = put("azure_bn", v)
+    /** Which character is on screen. */
+    var character: String
+        get() = str("character", "marin")
+        set(v) = put("character", v)
 
-    var azureEnglishVoice: String
-        get() = str("azure_en", AZURE_ENGLISH.first().first)
-        set(v) = put("azure_en", v)
+    /** Azure voices are chosen per character (Marin keeps her earlier choice). */
+    fun azureBangla(characterId: String, default: String): String =
+        str(if (characterId == "marin") "azure_bn" else "azure_bn_$characterId", default)
+
+    fun setAzureBangla(characterId: String, v: String) =
+        put(if (characterId == "marin") "azure_bn" else "azure_bn_$characterId", v)
+
+    fun azureEnglish(characterId: String, default: String): String =
+        str(if (characterId == "marin") "azure_en" else "azure_en_$characterId", default)
+
+    fun setAzureEnglish(characterId: String, v: String) =
+        put(if (characterId == "marin") "azure_en" else "azure_en_$characterId", v)
 
     var model: String
         get() = str("model", DEFAULT_MODEL)

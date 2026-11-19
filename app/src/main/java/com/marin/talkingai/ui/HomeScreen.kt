@@ -49,6 +49,10 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.remember
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -125,6 +129,7 @@ fun HomeScreen(vm: MarinViewModel) {
 
     Box(Modifier.fillMaxSize().background(NightBrown)) {
         MarinStage(
+            character = vm.character,
             phase = vm.phase,
             mood = vm.mood,
             mouth = { vm.voice.mouth() },
@@ -192,15 +197,31 @@ fun HomeScreen(vm: MarinViewModel) {
 @Composable
 private fun TopBar(vm: MarinViewModel) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                "Marin Kitagawa",
-                color = Color.White,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Light,
-                fontFamily = FontFamily.Serif,
-                letterSpacing = 1.sp,
-            )
+        var picking by remember { mutableStateOf(false) }
+        Column(Modifier.weight(1f).clickable { picking = true }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    vm.character.name,
+                    color = Color.White,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Light,
+                    fontFamily = FontFamily.Serif,
+                    letterSpacing = 1.sp,
+                    maxLines = 1,
+                )
+                Icon(Icons.Filled.SwapHoriz, contentDescription = "Change character", tint = vm.character.accent, modifier = Modifier.padding(start = 6.dp).size(22.dp))
+            }
+            DropdownMenu(expanded = picking, onDismissRequest = { picking = false }) {
+                Characters.ALL.forEach { c ->
+                    DropdownMenuItem(
+                        text = { Text("${c.name}  ·  ${c.nameBn}", color = if (c.id == vm.character.id) c.accent else Color.Unspecified) },
+                        onClick = {
+                            picking = false
+                            vm.switchCharacter(c)
+                        },
+                    )
+                }
+            }
             Text(
                 when (vm.phase) {
                     Phase.LISTENING -> "● তোমার কথা শুনছে"
@@ -208,7 +229,7 @@ private fun TopBar(vm: MarinViewModel) {
                     Phase.SPEAKING -> "● কথা বলছে"
                     Phase.IDLE -> "Day ${vm.daysTogether} together ♡"
                 },
-                color = if (vm.phase == Phase.IDLE) MarinGold else MarinPink,
+                color = if (vm.phase == Phase.IDLE) MarinGold else vm.character.accent,
                 fontSize = 13.sp,
                 letterSpacing = 0.5.sp,
             )

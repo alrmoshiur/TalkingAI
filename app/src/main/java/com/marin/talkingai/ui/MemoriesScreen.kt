@@ -57,7 +57,7 @@ fun MemoriesScreen(vm: MarinViewModel) {
     val dateFmt = remember { SimpleDateFormat("d MMM yyyy", Locale.ENGLISH) }
 
     Column(Modifier.fillMaxSize().background(NightBrown).statusBarsPadding().navigationBarsPadding().imePadding()) {
-        Header("Marin's memories / মারিনের স্মৃতি") { vm.screen = Screen.HOME }
+        Header("Memories / স্মৃতি") { vm.screen = Screen.HOME }
 
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Avatar(size = 56)
