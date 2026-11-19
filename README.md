@@ -1,4 +1,6 @@
-# Marin AI — Live talking character (Android)
+# Marin AI — Live talking anime companions (Android)
+
+**Created by MRB**
 
 Marin Kitagawa fills the screen. **You talk, she listens, thinks and answers out loud** — her lips move with every syllable of her voice. She also blinks, breathes, tilts and nods her head, blushes, smiles with happy eyes, and shows hearts or sparkles depending on her mood. She speaks **Bangla and English** and **remembers you** from one day to the next.
 
@@ -48,3 +50,15 @@ If Android asks, allow "Install unknown apps". A newer APK installs over the old
 - Kotlin + Jetpack Compose, minSdk 26. Claude is called through the official `anthropic-java` SDK.
 - Build with `./gradlew assembleRelease`, or let GitHub Actions build it (`.github/workflows/build-apk.yml`) and publish the APK.
 - The character pictures are the user's own images and are for **personal use only**. Marin Kitagawa is a copyrighted character, so don't publish this app on a store.
+
+## Your own voice (free Voice Match)
+Settings → 🎙️ My voices: give an MP3/audio/MP4 of your voice (or record 30 s in the app). The app
+- measures your pitch, voice size (formants), tone colour, speaking speed and recording quality,
+- tries the available women's and men's base voices and keeps the closest one for Bangla and for English,
+- reshapes every sentence to your voice (pitch, formant shift with WSOLA, spectral EQ), checks the result's pitch and corrects the next sentence,
+- all on the phone, free, nothing uploaded. "Match strength" trades similarity for clarity.
+An exact copy (ElevenLabs, paid) is optional.
+
+---
+Marin AI · Created by MRB
+

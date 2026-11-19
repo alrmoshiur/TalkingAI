@@ -168,8 +168,14 @@ internal fun MarinStage(
     val bank = remember(character.id) { PoseBank(context, character.poses) }
     val director = remember(character.id) { PoseDirector(character) }
     var frame by remember { mutableLongStateOf(0L) }
+    // Full frame rate only while she talks or listens; half rate when idle (saves battery).
+    val fast = androidx.compose.runtime.rememberUpdatedState(phase == Phase.SPEAKING || phase == Phase.LISTENING)
     LaunchedEffect(Unit) {
-        while (true) withFrameNanos { frame = it }
+        var odd = false
+        while (true) withFrameNanos {
+            odd = !odd
+            if (fast.value || odd) frame = it
+        }
     }
 
     Canvas(modifier.fillMaxSize()) {

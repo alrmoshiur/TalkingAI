@@ -218,6 +218,13 @@ fun SettingsScreen(vm: MarinViewModel) {
                 }
             }
 
+            Section("About · সম্পর্কে") {
+                Text("Marin AI", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = SoftText)
+                Text("Talking anime companions · কথা বলা এনিমে সঙ্গী", fontSize = 13.sp, color = SoftText.copy(alpha = 0.75f))
+                Text("Created by MRB", fontWeight = FontWeight.Bold, color = MarinGold, fontSize = 16.sp)
+                Text("Version 2.0", fontSize = 12.sp, color = SoftText.copy(alpha = 0.55f))
+            }
+
             Button(onClick = back, modifier = Modifier.fillMaxWidth().height(50.dp)) {
                 Text("Save / সেভ করুন", fontWeight = FontWeight.Bold)
             }

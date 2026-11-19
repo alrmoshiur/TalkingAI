@@ -127,6 +127,16 @@ fun VoicesScreen(vm: MarinViewModel) {
                 if (vm.voiceWork.isNotBlank()) Text(vm.voiceWork, fontSize = 13.sp, color = SoftText.copy(alpha = 0.9f))
             }
 
+            Section("মেলানোর মাত্রা · Match strength") {
+                Hint("কতটা আপনার কণ্ঠের মতো করবে। বেশি = বেশি মিল, কম = বেশি স্বাভাবিক/পরিষ্কার। · Higher = more like you, lower = cleaner.")
+                Text("${(vm.matchStrength * 100).toInt()}%", color = MarinGold, fontWeight = FontWeight.Bold)
+                androidx.compose.material3.Slider(
+                    value = vm.matchStrength,
+                    onValueChange = { vm.updateMatchStrength(it) },
+                    valueRange = 0.3f..1f,
+                )
+            }
+
             Section("আমার কণ্ঠগুলো · My voices") {
                 @Suppress("UNUSED_VARIABLE") val tick = vm.voiceAssignTick
                 if (vm.myVoices.isEmpty()) Hint("এখনও কোনো কণ্ঠ নেই · No voices yet.")

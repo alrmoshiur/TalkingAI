@@ -31,15 +31,43 @@ import kotlin.math.sqrt
  * voice — that needs large neural models — but it makes the character sound
  * like the same kind of voice.
  */
-class VoiceProfile(val f0: Float, val ltas: FloatArray) {
+class VoiceProfile(
+    val f0: Float,
+    val ltas: FloatArray,
+    /** Syllables per second (0 = unknown). */
+    val rate: Float = 0f,
+    /** 0..1: how good the recording was for measuring the voice. */
+    val quality: Float = 1f,
+    /** Seconds of clear speech that were measured. */
+    val speechSeconds: Float = 0f,
+    /** Base voices chosen for this voice ("engine|voiceName"), per language. */
+    val baseBn: String = "",
+    val baseEn: String = "",
+) {
+    fun withBases(bn: String, en: String) = VoiceProfile(f0, ltas, rate, quality, speechSeconds, bn, en)
+
     fun toJson(): String = JSONObject().put("f0", f0.toDouble())
-        .put("ltas", JSONArray().apply { ltas.forEach { put(it.toDouble()) } }).toString()
+        .put("ltas", JSONArray().apply { ltas.forEach { put(it.toDouble()) } })
+        .put("rate", rate.toDouble())
+        .put("quality", quality.toDouble())
+        .put("speech", speechSeconds.toDouble())
+        .put("baseBn", baseBn)
+        .put("baseEn", baseEn)
+        .toString()
 
     companion object {
         fun fromJson(s: String): VoiceProfile? = try {
             val o = JSONObject(s)
             val a = o.getJSONArray("ltas")
-            VoiceProfile(o.getDouble("f0").toFloat(), FloatArray(a.length()) { a.getDouble(it).toFloat() })
+            VoiceProfile(
+                o.getDouble("f0").toFloat(),
+                FloatArray(a.length()) { a.getDouble(it).toFloat() },
+                o.optDouble("rate", 0.0).toFloat(),
+                o.optDouble("quality", 1.0).toFloat(),
+                o.optDouble("speech", 0.0).toFloat(),
+                o.optString("baseBn"),
+                o.optString("baseEn"),
+            )
         } catch (e: Exception) {
             null
         }
@@ -156,7 +184,74 @@ object VoiceMatch {
         val x = resample(samples, rate, ANALYSIS_RATE)
         val f0 = medianF0(x) ?: return null
         val ltas = ltas(x) ?: return null
-        return VoiceProfile(f0, ltas)
+        val (syl, speechSec, snr) = rhythm(x)
+        // Quality: enough speech (15 s+) and a quiet background (25 dB+) score best.
+        val q = (0.5f * (speechSec / 15f).coerceIn(0f, 1f) + 0.5f * ((snr - 10f) / 20f).coerceIn(0f, 1f))
+        return VoiceProfile(f0, ltas, syl, q, speechSec)
+    }
+
+    /**
+     * Speaking speed (syllable-like peaks per second of speech), seconds of
+     * speech, and signal-to-noise ratio in dB.
+     */
+    fun rhythm(x16k: FloatArray): Triple<Float, Float, Float> {
+        val hop = ANALYSIS_RATE / 100 // 10 ms
+        val n = x16k.size / hop
+        if (n < 50) return Triple(0f, 0f, 0f)
+        val db = FloatArray(n)
+        for (i in 0 until n) {
+            var s = 0.0
+            for (j in i * hop until (i + 1) * hop) s += x16k[j] * x16k[j]
+            db[i] = (10 * log10(s / hop + 1e-10)).toFloat()
+        }
+        // Smooth over 50 ms.
+        val sm = FloatArray(n) { i ->
+            var s = 0f
+            var c = 0
+            for (j in i - 2..i + 2) if (j in 0 until n) {
+                s += db[j]
+                c++
+            }
+            s / c
+        }
+        val sorted = sm.sorted()
+        val noise = sorted[(n * 0.1).toInt()]
+        val loud = sorted[(n * 0.95).toInt().coerceAtMost(n - 1)]
+        val gate = max(noise + 8f, loud - 30f)
+        var active = 0
+        var peaks = 0
+        var last = -100
+        for (i in 0 until n) {
+            if (sm[i] < gate) continue
+            active++
+            if (i < 3 || i >= n - 3) continue
+            var isPeak = true
+            for (j in i - 3..i + 3) if (j != i && sm[j] > sm[i]) isPeak = false
+            if (!isPeak || i - last < 12) continue
+            var lo = sm[i]
+            for (j in max(0, i - 10)..min(n - 1, i + 10)) lo = min(lo, sm[j])
+            if (sm[i] - lo > 3.5f) {
+                peaks++
+                last = i
+            }
+        }
+        val speechSec = active / 100f
+        val rate = if (speechSec > 2f) peaks / speechSec else 0f
+        return Triple(rate, speechSec, loud - noise)
+    }
+
+    /**
+     * How far apart two voices are (lower = closer): pitch difference counts
+     * most, then voice size (formants), then tone colour.
+     */
+    fun distance(user: VoiceProfile, base: VoiceProfile): Double {
+        val alpha = bestAlpha(user, base)
+        val pitch = abs(ln(user.f0.toDouble() / base.f0)) / ln(2.0)
+        val warped = warp(base.ltas, alpha)
+        var tone = 0.0
+        for (b in 2 until BANDS - 1) tone += (warped[b] - user.ltas[b]).toDouble().pow(2)
+        tone = sqrt(tone / (BANDS - 3))
+        return 3.0 * pitch + 2.0 * abs(ln(alpha)) + 0.06 * tone
     }
 
     /** Median pitch of the voiced parts (YIN), using up to 40 s of audio. */
@@ -267,7 +362,7 @@ object VoiceMatch {
     }
 
     /** The band curve as it would look if the voice were scaled by [alpha]. */
-    private fun warp(l: FloatArray, alpha: Double): FloatArray {
+    internal fun warp(l: FloatArray, alpha: Double): FloatArray {
         val out = FloatArray(BANDS)
         val step = ln(F_HI / F_LO) / BANDS
         for (b in 0 until BANDS) {

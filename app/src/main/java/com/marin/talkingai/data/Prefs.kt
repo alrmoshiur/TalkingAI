@@ -123,6 +123,10 @@ class Prefs(context: Context) {
             sp.edit().putString("my_voices", arr.toString()).apply()
         }
 
+    var matchStrength: Float
+        get() = sp.getFloat("match_strength", 0.85f)
+        set(v) = sp.edit().putFloat("match_strength", v).apply()
+
     /** The user's own voice a character speaks with ("" = Azure / phone voice). */
     fun customVoice(characterId: String): String = str("custom_voice_$characterId")
 

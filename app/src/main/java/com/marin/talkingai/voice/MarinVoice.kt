@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.PI
+import kotlin.math.pow
 import kotlin.math.sin
 
 /**
@@ -159,6 +160,7 @@ class MarinVoice(context: Context) {
                     }
                     if (!started) {
                         started = true
+                        takeFocus()
                         withContext(Dispatchers.Main) { if (gen == generation) onSpeakingChanged?.invoke(true) }
                     }
                     withContext(Dispatchers.Main) { if (gen == generation) onSentence?.invoke(item.text) }
@@ -169,6 +171,7 @@ class MarinVoice(context: Context) {
             } finally {
                 clip = null
                 track = null
+                dropFocus()
                 withContext(Dispatchers.Main + NonCancellable) {
                     if (gen == generation) {
                         if (!anySpoken && all.isNotBlank()) {
@@ -186,9 +189,23 @@ class MarinVoice(context: Context) {
     }
 
     private suspend fun makeClip(text: String, bangla: Boolean, mood: String, f: File): WavClip? {
+        // Same sentence, same voice → play the saved audio (instant, and no extra voice quota).
+        val cached = File(ttsCache, cacheKey(text, bangla, mood) + ".wav")
+        if (cached.exists()) {
+            WavClip.read(cached, text)?.takeIf { !it.isSilent }?.let {
+                cached.setLastModified(System.currentTimeMillis())
+                return it
+            }
+        }
         return try {
             val ok = synthOne(text, bangla, mood, f)
             val c = if (ok) WavClip.read(f, text)?.takeIf { !it.isSilent } else null
+            if (c != null) {
+                try {
+                    f.copyTo(cached, overwrite = true)
+                    trimCache()
+                } catch (_: Exception) {}
+            }
             // If the phone engine can't make audio files, speak directly from now on.
             if (c == null && !useAzure && !useCustom && currentCoroutineContext().isActive) filePlaybackBroken = true
             c
@@ -204,7 +221,7 @@ class MarinVoice(context: Context) {
         val local = if (activeVoiceId.startsWith(LOCAL)) localProfiles[activeVoiceId] else null
         if (local != null) {
             try {
-                if (synthMatched(text, bangla, mood, out, local)) return true
+                if (synthMatched(activeVoiceId, text, bangla, mood, out, local)) return true
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { onVoiceError?.invoke("Voice Match error — using the normal voice") }
             }
@@ -230,58 +247,220 @@ class MarinVoice(context: Context) {
         return phone.synth(text, bangla, mood, out)
     }
 
-    /** Normal voice (Azure or phone) with an exact pitch factor. */
-    private suspend fun synthBase(text: String, bangla: Boolean, mood: String, out: File, pitch: Float): Boolean {
-        if (useAzure) {
+    /** Normal voice (Azure or phone) with an exact pitch factor, optionally a specific voice. */
+    private suspend fun synthBase(
+        text: String,
+        bangla: Boolean,
+        mood: String,
+        out: File,
+        pitch: Float,
+        base: String = "",
+        rateMul: Float = 1f,
+    ): Boolean {
+        val engine = base.substringBefore('|', "")
+        val name = base.substringAfter('|', "").ifBlank { null }
+        if (useAzure && engine != "phone") {
             try {
-                if (azure.synth(text, bangla, mood, out, pitch)) return true
+                if (azure.synth(text, bangla, mood, out, pitch, if (engine == "azure") name else null, rateMul)) return true
             } catch (_: Exception) {}
         }
-        return phone.synth(text, bangla, mood, out, pitch)
+        return phone.synth(text, bangla, mood, out, pitch, if (engine == "phone") name else null, rateMul)
     }
 
-    private fun engineKey(bangla: Boolean) =
-        if (useAzure) "azure:" + (if (bangla) azure.banglaVoice else azure.englishVoice) + ":" + azure.rate
-        else "phone:" + (if (bangla) "bn:" + phone.banglaVoiceName else "en:" + phone.englishVoiceName) + ":" + phone.rate
+    // ------------------------------------------------------------------ Voice Match
 
-    /** Measures how the built-in voice sounds, once per voice. */
-    private suspend fun calibrate(bangla: Boolean): VoiceProfile? {
-        val key = engineKey(bangla)
+    /** How strongly to reshape towards the user's voice (0 = not at all, 1 = fully). */
+    @Volatile var matchStrength = 1f
+    /** Called (on the main thread) when a voice profile gained its chosen base voices. */
+    var onProfileUpdated: ((String, VoiceProfile) -> Unit)? = null
+
+    private val calibFile = File(context.filesDir, "voice_calibration.json")
+    private val pitchFix = java.util.concurrent.ConcurrentHashMap<String, Float>()
+    private val basesTried = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+    init {
+        // Calibrations are kept between sessions: no extra voice requests after the first time.
+        try {
+            if (calibFile.exists()) {
+                val o = org.json.JSONObject(calibFile.readText())
+                for (k in o.keys()) VoiceProfile.fromJson(o.getString(k))?.let { calibration[k] = it }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun saveCalibration() {
+        try {
+            val o = org.json.JSONObject()
+            calibration.forEach { (k, v) -> o.put(k, v.toJson()) }
+            calibFile.writeText(o.toString())
+        } catch (_: Exception) {}
+    }
+
+    private fun engineName() = if (useAzure) "azure" else "phone"
+
+    private fun calibKey(base: String, bangla: Boolean) =
+        "$base|${if (bangla) "bn" else "en"}|${if (useAzure) azure.rate else phone.rate}"
+
+    /** Measures how a base voice sounds (once; saved). [base] = "engine|voiceName". */
+    private suspend fun calibrate(base: String, bangla: Boolean): VoiceProfile? {
+        val key = calibKey(base, bangla)
         calibration[key]?.let { return it }
         val f = File(cacheDir, "calib.wav")
         try {
             val text = if (bangla) CALIB_BN else CALIB_EN
-            if (!synthBase(text, bangla, "calm", f, 1f)) return null
+            if (!synthBase(text, bangla, "calm", f, 1f, base)) return null
             val c = WavClip.read(f, text) ?: return null
+            if (c.isSilent) return null
             val floats = FloatArray(c.frames) { c.pcm[it * c.channels] / 32768f }
             val prof = withContext(Dispatchers.Default) { VoiceMatch.analyse(floats, c.sampleRate) } ?: return null
             calibration[key] = prof
+            saveCalibration()
             return prof
+        } catch (e: Exception) {
+            return null
         } finally {
             f.delete()
         }
     }
 
-    /** Speaks with the built-in voice reshaped to the user's own voice (free, on the phone). */
-    private suspend fun synthMatched(text: String, bangla: Boolean, mood: String, out: File, user: VoiceProfile): Boolean {
-        val tts = calibrate(bangla) ?: return false
-        val alpha = VoiceMatch.bestAlpha(user, tts)
-        val gains = VoiceMatch.eqGains(user, tts, alpha)
-        // Ask the engine for the pitch that, after the formant shift, lands on the user's pitch.
-        val pitch = (user.f0 / (tts.f0 * alpha)).toFloat().coerceIn(0.5f, 2.0f)
+    /** Built-in voices that can serve as the starting point for the user's voice. */
+    private fun candidates(bangla: Boolean): List<String> {
+        return if (useAzure) {
+            (if (bangla) AZURE_BN_BASES else AZURE_EN_BASES).map { "azure|$it" }
+        } else {
+            val names = phone.voicesFor(bangla).map { it.name }.take(6)
+            if (names.isEmpty()) listOf("phone|") else names.map { "phone|$it" }
+        }
+    }
+
+    /**
+     * Tries the available male and female voices and keeps, per language, the
+     * one closest to the user's voice — so a deep voice starts from a deep one.
+     */
+    suspend fun chooseBases(user: VoiceProfile, onProgress: (String) -> Unit = {}): VoiceProfile {
+        fun best(bangla: Boolean, list: List<String>): String {
+            var bestBase = ""
+            var bestD = Double.MAX_VALUE
+            for (b in list) {
+                val c = calibration[calibKey(b, bangla)] ?: continue
+                val d = VoiceMatch.distance(user, c)
+                if (d < bestD) {
+                    bestD = d
+                    bestBase = b
+                }
+            }
+            return bestBase
+        }
+        val bnList = candidates(true)
+        val enList = candidates(false)
+        var done = 0
+        val total = bnList.size + enList.size
+        for (b in bnList) {
+            withContext(Dispatchers.Main) { onProgress("বেস কণ্ঠ পরীক্ষা হচ্ছে ${++done}/$total · Trying base voices…") }
+            calibrate(b, true)
+        }
+        for (b in enList) {
+            withContext(Dispatchers.Main) { onProgress("বেস কণ্ঠ পরীক্ষা হচ্ছে ${++done}/$total · Trying base voices…") }
+            calibrate(b, false)
+        }
+        return user.withBases(best(true, bnList), best(false, enList))
+    }
+
+    /** The base voice to reshape for this sentence (choosing one the first time if needed). */
+    private suspend fun baseFor(id: String, user: VoiceProfile, bangla: Boolean): Pair<String, VoiceProfile>? {
+        var prof = user
+        var base = if (bangla) prof.baseBn else prof.baseEn
+        if ((base.isBlank() || base.substringBefore('|') != engineName()) && basesTried.add(id + engineName())) {
+            // Engine changed (e.g. an Azure key was added) or no base chosen yet (tried once per session).
+            prof = chooseBases(user)
+            val p = prof
+            withContext(Dispatchers.Main) { onProfileUpdated?.invoke(id, p) }
+            localProfiles = localProfiles + (id to prof)
+            base = if (bangla) prof.baseBn else prof.baseEn
+        }
+        if (base.isBlank() || base.substringBefore('|') != engineName()) return null
+        val calib = calibrate(base, bangla) ?: return null
+        return base to calib
+    }
+
+    /** Speaks with a built-in voice reshaped to the user's own voice (free, on the phone). */
+    private suspend fun synthMatched(id: String, text: String, bangla: Boolean, mood: String, out: File, user: VoiceProfile): Boolean {
+        val (base, tts) = baseFor(id, user, bangla) ?: return false
+        val k = matchStrength.coerceIn(0f, 1f).toDouble()
+        val alphaFull = VoiceMatch.bestAlpha(user, tts)
+        val alpha = 1.0 + k * (alphaFull - 1.0)
+        val gains = VoiceMatch.eqGains(user, tts, alpha).map { (it * k).toFloat() }.toFloatArray()
+        // Target pitch between the base voice (k = 0) and the user's (k = 1), with a learned correction.
+        val target = tts.f0 * (user.f0 / tts.f0).toDouble().pow(k).toFloat()
+        val fix = pitchFix[base + bangla] ?: 1f
+        val pitch = (target / (tts.f0 * alpha) * fix).toFloat().coerceIn(0.5f, 2.0f)
+        // Speaking speed like the user's (gently).
+        val rateMul = if (user.rate > 0f && tts.rate > 0f) {
+            (1f + 0.5f * k.toFloat() * (user.rate / tts.rate - 1f)).coerceIn(0.85f, 1.2f)
+        } else 1f
         val raw = File(out.parentFile, out.name + ".raw.wav")
         try {
-            if (!synthBase(text, bangla, mood, raw, pitch)) return false
+            if (!synthBase(text, bangla, mood, raw, pitch, base, rateMul)) return false
             val c = WavClip.read(raw, text) ?: return false
             val mono = if (c.channels == 1) c.pcm else ShortArray(c.frames) { c.pcm[it * c.channels] }
             val shaped = withContext(Dispatchers.Default) { VoiceMatch.process(mono, c.sampleRate, alpha, gains) }
             val bytes = java.nio.ByteBuffer.allocate(shaped.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
             shaped.forEach { bytes.putShort(it) }
             ElevenLabs.writeWav(out, bytes.array(), c.sampleRate)
+            // Self-check: measure the pitch we actually got and correct the next sentence.
+            withContext(Dispatchers.Default) {
+                val x = VoiceMatch.resample(FloatArray(shaped.size) { shaped[it] / 32768f }, c.sampleRate, VoiceMatch.ANALYSIS_RATE)
+                VoiceMatch.medianF0(x)?.let { got ->
+                    val ratio = (target / got).coerceIn(0.85f, 1.18f)
+                    val old = pitchFix[base + bangla] ?: 1f
+                    pitchFix[base + bangla] = (old * kotlin.math.sqrt(ratio)).coerceIn(0.8f, 1.25f)
+                }
+            }
             return true
         } finally {
             raw.delete()
         }
+    }
+
+    // ------------------------------------------------------------------ cache + focus
+
+    private val ttsCache = File(context.cacheDir, "tts_cache").apply { mkdirs() }
+
+    private fun cacheKey(text: String, bangla: Boolean, mood: String): String {
+        val raw = listOf(
+            "v3", engineName(), if (bangla) azure.banglaVoice else azure.englishVoice,
+            phone.banglaVoiceName, phone.englishVoiceName, azure.pitch, azure.rate, phone.pitch, phone.rate,
+            activeVoiceId, matchStrength, mood, text,
+        ).joinToString("|")
+        val md = java.security.MessageDigest.getInstance("SHA-1").digest(raw.toByteArray())
+        return md.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun trimCache() {
+        val files = ttsCache.listFiles() ?: return
+        if (files.size <= 120) return
+        files.sortedBy { it.lastModified() }.take(files.size - 120).forEach { it.delete() }
+    }
+
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+    private var focusRequest: android.media.AudioFocusRequest? = null
+
+    /** Other apps' sound gets quieter while she talks. */
+    private fun takeFocus() {
+        try {
+            val req = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build(),
+                )
+                .build()
+            audioManager.requestAudioFocus(req)
+            focusRequest = req
+        } catch (_: Exception) {}
+    }
+
+    private fun dropFocus() {
+        try { focusRequest?.let { audioManager.abandonAudioFocusRequest(it) } } catch (_: Exception) {}
+        focusRequest = null
     }
 
     /** Plays a clip with lip-sync. Returns false if this phone can't play it this way. */
@@ -369,6 +548,10 @@ class MarinVoice(context: Context) {
         const val LOCAL = "local:"
         private const val CALIB_BN = "আজ আকাশটা খুব সুন্দর, চলো একটু গল্প করি আর মন খুলে হাসি। তুমি কেমন আছ?"
         private const val CALIB_EN = "Hello there! Today is a lovely day, and I would really love to chat with you for a while."
+
+        /** Base voices tried for Voice Match: women's and men's, Bangladesh and India / US. */
+        private val AZURE_BN_BASES = listOf("bn-BD-NabanitaNeural", "bn-BD-PradeepNeural", "bn-IN-TanishaaNeural", "bn-IN-BashkarNeural")
+        private val AZURE_EN_BASES = listOf("en-US-AvaNeural", "en-US-EmmaNeural", "en-US-AndrewNeural", "en-US-GuyNeural")
 
         /** Removes emoji, markdown and similar things a voice shouldn't read out. */
         fun cleanForSpeech(text: String): String = text

@@ -12,6 +12,7 @@ import com.marin.talkingai.ui.MarinViewModel
 import com.marin.talkingai.ui.MemoriesScreen
 import com.marin.talkingai.ui.Screen
 import com.marin.talkingai.ui.SettingsScreen
+import com.marin.talkingai.ui.SplashOverlay
 import com.marin.talkingai.ui.VoicesScreen
 
 class MainActivity : ComponentActivity() {
@@ -31,6 +32,7 @@ class MainActivity : ComponentActivity() {
                     Screen.MEMORIES -> MemoriesScreen(vm)
                     Screen.VOICES -> VoicesScreen(vm)
                 }
+                SplashOverlay()
             }
         }
     }

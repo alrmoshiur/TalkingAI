@@ -68,9 +68,15 @@ class CloudEars {
             }
             main { onPartial?.invoke("…") }
             try {
-                // Try the chosen language first; if nothing matched, try the other one.
+                // Try the chosen language first; if it wasn't sure, also try the other one
+                // and keep whichever the recogniser is more confident about.
                 val other = if (language.startsWith("bn")) "en-US" else "bn-BD"
-                val text = transcribe(pcm, language) ?: transcribe(pcm, other)
+                val first = transcribe(pcm, language)
+                val best = if (first == null || first.second < 0.6f) {
+                    val second = transcribe(pcm, other)
+                    listOfNotNull(first, second).maxByOrNull { it.second }
+                } else first
+                val text = best?.first
                 if (!isActive) return@launch
                 if (text.isNullOrBlank()) main { onNothing?.invoke("silence") } else main { onResult?.invoke(text) }
             } catch (e: VoiceException) {
@@ -109,6 +115,12 @@ class CloudEars {
         val rec = open(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             ?: open(MediaRecorder.AudioSource.MIC)
             ?: throw IllegalStateException("microphone busy")
+        // Phone's own noise suppression (fans, traffic, TV) when it has one.
+        val ns = try {
+            if (android.media.audiofx.NoiseSuppressor.isAvailable()) android.media.audiofx.NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } else null
+        } catch (_: Exception) {
+            null
+        }
         val frame = ShortArray(rate / 50) // 20 ms
         val out = ShortArray(rate * MAX_SECONDS)
         var len = 0
@@ -159,6 +171,7 @@ class CloudEars {
             }
         } finally {
             try { rec.stop() } catch (_: Exception) {}
+            try { ns?.release() } catch (_: Exception) {}
             rec.release()
             ui.post { onLevel?.invoke(0f) }
         }
@@ -181,12 +194,13 @@ class CloudEars {
 
     private suspend fun currentActive(): Boolean = kotlinx.coroutines.currentCoroutineContext().isActive
 
-    private fun transcribe(pcm: ShortArray, language: String): String? {
+    /** Returns the text and the recogniser's confidence (0..1), or null when nothing was understood. */
+    private fun transcribe(pcm: ShortArray, language: String): Pair<String, Float>? {
         if (!ready) throw VoiceException("Azure Speech key দেওয়া নেই · Azure key missing")
         val lang = if (language.startsWith("bn")) "bn-IN" else "en-US"
         val url = URL(
             "https://$region.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1" +
-                "?language=${URLEncoder.encode(lang, "UTF-8")}&format=simple&profanity=raw",
+                "?language=${URLEncoder.encode(lang, "UTF-8")}&format=detailed&profanity=raw",
         )
         val conn = url.openConnection() as HttpURLConnection
         try {
@@ -204,7 +218,13 @@ class CloudEars {
             if (code != 200) throw VoiceException("Azure speech error $code")
             val body = conn.inputStream.bufferedReader().readText()
             val json = JSONObject(body)
-            return if (json.optString("RecognitionStatus") == "Success") json.optString("DisplayText").trim() else null
+            if (json.optString("RecognitionStatus") != "Success") return null
+            val nbest = json.optJSONArray("NBest")
+            val top = nbest?.optJSONObject(0)
+            val text = (top?.optString("Display") ?: json.optString("DisplayText")).trim()
+            if (text.isBlank()) return null
+            val conf = top?.optDouble("Confidence", 0.7)?.toFloat() ?: 0.7f
+            return text to conf
         } finally {
             conn.disconnect()
         }

@@ -193,6 +193,15 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
 
     // ----- Voice Match (free, on the phone) -----
 
+    /** How strongly characters are reshaped towards the user's voice. */
+    var matchStrength by mutableStateOf(prefs.matchStrength)
+
+    fun updateMatchStrength(v: Float) {
+        matchStrength = v
+        prefs.matchStrength = v
+        voice.matchStrength = v
+    }
+
     var sampleRecording by mutableStateOf(false)
         private set
     var sampleRecorded by mutableStateOf(false)
@@ -218,6 +227,10 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     init {
         // Runs after the voice list above exists.
         loadLocalProfiles()
+        voice.matchStrength = prefs.matchStrength
+        voice.onProfileUpdated = { id, prof ->
+            try { profileFile(id).writeText(prof.toJson()) } catch (_: Exception) {}
+        }
     }
 
     /** Record your own voice for Voice Match (up to 30 s). */
@@ -261,8 +274,15 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
                 } ?: throw com.marin.talkingai.voice.VoiceException(
                     "যথেষ্ট পরিষ্কার কথা পাওয়া যায়নি। অন্তত ১০–২০ সেকেন্ড স্পষ্ট কথা থাকা ফাইল দিন (পেছনে গান ছাড়া)। · Not enough clear speech — use 10–20 s or more of talking without music.",
                 )
+                // Find the built-in voice closest to the user's (a deep voice starts from a deep one).
+                voiceWork = "আপনার কণ্ঠের সবচেয়ে কাছের বেস কণ্ঠ খোঁজা হচ্ছে… · Finding the closest base voice…"
+                val tuned = try {
+                    voice.chooseBases(profile) { voiceWork = it }
+                } catch (e: Exception) {
+                    profile
+                }
                 val id = com.marin.talkingai.voice.MarinVoice.LOCAL + java.util.UUID.randomUUID().toString().take(8)
-                profileFile(id).writeText(profile.toJson())
+                profileFile(id).writeText(tuned.toJson())
                 val v = com.marin.talkingai.data.MyVoice(id, name.ifBlank { "My voice" }, System.currentTimeMillis())
                 myVoices += v
                 prefs.myVoices = myVoices.toList()
@@ -270,7 +290,14 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
                 sampleRecorded = false
                 sampleFile.delete()
                 val kind = if (profile.f0 < 165f) "গভীর (deeper)" else "উঁচু (higher)"
-                voiceWork = "✓ কণ্ঠ তৈরি! আপনার গড় পিচ ${profile.f0.toInt()} Hz, $kind। নিচে কোন চরিত্র ব্যবহার করবে বেছে নিন।"
+                val q = when {
+                    profile.quality >= 0.75f -> "ভালো ✓ · good"
+                    profile.quality >= 0.45f -> "চলবে · OK — আরও লম্বা/শান্ত রেকর্ডিং দিলে আরও মিলবে"
+                    else -> "দুর্বল · weak — শান্ত ঘরে ২০+ সেকেন্ড কথা বলে আবার চেষ্টা করুন"
+                }
+                fun baseName(b: String) = b.substringAfter('|').ifBlank { "phone voice" }.removeSuffix("Neural")
+                voiceWork = "✓ কণ্ঠ তৈরি! গড় পিচ ${profile.f0.toInt()} Hz ($kind), কথার গতি ${"%.1f".format(profile.rate)}/s, " +
+                    "রেকর্ডিংয়ের মান: $q।\nবেস কণ্ঠ: বাংলা ${baseName(tuned.baseBn)}, English ${baseName(tuned.baseEn)}।\nনিচে কোন চরিত্র ব্যবহার করবে বেছে নিন।"
             } catch (e: com.marin.talkingai.voice.VoiceException) {
                 voiceWork = e.message ?: "Error"
             } catch (e: kotlinx.coroutines.CancellationException) {

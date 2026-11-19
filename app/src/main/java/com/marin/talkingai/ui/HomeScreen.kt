@@ -190,6 +190,13 @@ fun HomeScreen(vm: MarinViewModel) {
                 onKeyboard = { typing = !typing },
                 onTalk = { talk() },
             )
+            Text(
+                "Created by MRB",
+                color = Color.White.copy(alpha = 0.35f),
+                fontSize = 10.sp,
+                letterSpacing = 1.sp,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 4.dp),
+            )
         }
     }
 }
