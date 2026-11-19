@@ -39,7 +39,12 @@ class MarinBrain {
 
     private fun clientFor(apiKey: String): AnthropicClient {
         if (client == null || clientKey != apiKey) {
-            client = AnthropicOkHttpClient.builder().apiKey(apiKey).build()
+            client = AnthropicOkHttpClient.builder()
+                .apiKey(apiKey)
+                // A chat reply should never take minutes; fail fast and tell the user.
+                .timeout(java.time.Duration.ofSeconds(60))
+                .maxRetries(2)
+                .build()
             clientKey = apiKey
         }
         return client!!
@@ -212,6 +217,7 @@ About you: you're a 20-year-old university student and a passionate cosplayer. Y
 
 How to talk:
 - Your friend sees you on screen and hears your voice; they don't read your words. Write the way you'd speak out loud: usually 1–4 short sentences, no lists, no markdown, no emoji, no asterisk actions. Write Bangla in Bengali script so the voice pronounces it well.
+- Your friend usually talks to you by voice, so their words come from speech recognition and may have mistakes, missing words or wrong spellings (Bangla may arrive in English letters). Work out what they most likely meant and answer that; only ask them to repeat if it truly makes no sense.
 - Respond to everything your friend actually said — every question and every feeling — then keep the conversation going naturally, often with a question back.
 - If they want to learn something or need real help (study, advice, ideas), help properly and clearly, still in your own cheerful voice; it's fine to go a bit longer then.
 - Use what you remember about them naturally, the way a friend would ("How did that exam go?"), without listing facts back at them.

@@ -62,6 +62,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("auto_listen", true)
         set(v) = sp.edit().putBoolean("auto_listen", v).apply()
 
+    /** Use Google's voice-typing window instead of the in-app listener. */
+    var dialogMic: Boolean
+        get() = sp.getBoolean("dialog_mic", false)
+        set(v) = sp.edit().putBoolean("dialog_mic", v).apply()
+
     var showSubtitles: Boolean
         get() = sp.getBoolean("subtitles", false)
         set(v) = sp.edit().putBoolean("subtitles", v).apply()

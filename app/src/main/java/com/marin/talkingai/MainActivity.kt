@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.marin.talkingai.data.CrashLog
 import com.marin.talkingai.ui.HomeScreen
 import com.marin.talkingai.ui.MarinTheme
 import com.marin.talkingai.ui.MarinViewModel
@@ -15,6 +16,7 @@ import com.marin.talkingai.ui.SettingsScreen
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
         setContent {
             MarinTheme {
                 val vm: MarinViewModel = viewModel()

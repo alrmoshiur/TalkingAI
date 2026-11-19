@@ -1,6 +1,9 @@
 package com.marin.talkingai.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -93,6 +96,29 @@ fun HomeScreen(vm: MarinViewModel) {
             return
         }
         if (!hasMic() && vm.phase != Phase.LISTENING) micPermission.launch(Manifest.permission.RECORD_AUDIO) else vm.onTalkButton()
+    }
+
+    // Google's voice-typing window: used when the in-app listener doesn't work on this phone.
+    val dialogMic = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val text = if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        } else null
+        vm.onDialogResult(text)
+    }
+    LaunchedEffect(vm.dialogMicRequest) {
+        if (vm.dialogMicRequest > vm.dialogMicHandled) {
+            vm.dialogMicHandled = vm.dialogMicRequest
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, vm.micLanguage)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, if (vm.micLanguage.startsWith("bn")) "মারিনকে বলো…" else "Talk to Marin…")
+            }
+            try {
+                dialogMic.launch(intent)
+            } catch (e: Exception) {
+                vm.showNotice("এই ফোনে ভয়েস ইনপুট নেই — Google app ইনস্টল/আপডেট করুন, অথবা ⌨️ দিয়ে লিখুন · No voice input on this phone", 9000)
+            }
+        }
     }
 
     LaunchedEffect(Unit) { vm.greetOnce() }

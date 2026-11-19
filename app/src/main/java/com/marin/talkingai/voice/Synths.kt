@@ -2,6 +2,7 @@ package com.marin.talkingai.voice
 
 import android.content.Context
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -14,6 +15,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 class VoiceException(message: String) : Exception(message)
 
@@ -32,26 +34,48 @@ class PhoneSynth(context: Context) : Synth {
     private val ready = CompletableDeferred<Boolean>()
     @Volatile private var readyFlag = false
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
-    private var counter = 0
+    private val counter = AtomicInteger(0)
 
-    private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status -> onInit(status) }
+    /** For the fallback lip-sync when audio is played by the engine itself. */
+    @Volatile var directSpeaking = false
+        private set
+    @Volatile var lastWordAt = 0L
+        private set
+    @Volatile var gotWordEvents = false
+        private set
+    @Volatile private var directId: String? = null
+
+    /** Google's engine has the best Bangla voices, so prefer it when it's installed. */
+    val engineName: String? = GOOGLE_TTS.takeIf { isInstalled(context, it) }
+
+    private val tts: TextToSpeech = if (engineName != null) {
+        TextToSpeech(context.applicationContext, { status -> onInit(status) }, engineName)
+    } else {
+        TextToSpeech(context.applicationContext) { status -> onInit(status) }
+    }
 
     private fun onInit(status: Int) {
         val ok = status == TextToSpeech.SUCCESS
         if (ok) {
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {}
-                override fun onDone(utteranceId: String?) {
-                    pending.remove(utteranceId)?.complete(true)
+                override fun onStart(utteranceId: String?) {
+                    if (utteranceId == directId) directSpeaking = true
                 }
+
+                override fun onDone(utteranceId: String?) = finish(utteranceId, true)
 
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    pending.remove(utteranceId)?.complete(false)
-                }
+                override fun onError(utteranceId: String?) = finish(utteranceId, false)
 
-                override fun onError(utteranceId: String?, errorCode: Int) {
-                    pending.remove(utteranceId)?.complete(false)
+                override fun onError(utteranceId: String?, errorCode: Int) = finish(utteranceId, false)
+
+                override fun onStop(utteranceId: String?, interrupted: Boolean) = finish(utteranceId, false)
+
+                override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                    if (utteranceId == directId) {
+                        gotWordEvents = true
+                        lastWordAt = SystemClock.elapsedRealtime()
+                    }
                 }
             })
         }
@@ -59,24 +83,84 @@ class PhoneSynth(context: Context) : Synth {
         ready.complete(ok)
     }
 
+    private fun finish(id: String?, ok: Boolean) {
+        if (id != null && id == directId) {
+            directSpeaking = false
+            directId = null
+        }
+        pending.remove(id)?.complete(ok)
+    }
+
     val isReady: Boolean get() = readyFlag
 
+    /** Waits (up to a few seconds) for the engine to start. */
+    suspend fun awaitReady(): Boolean = withTimeoutOrNull(8_000) { ready.await() } ?: false
+
+    private fun prepare(bangla: Boolean, mood: String) {
+        val voice = pickVoice(bangla)
+        try {
+            if (voice != null) tts.voice = voice else tts.language = if (bangla) BANGLA else ENGLISH
+        } catch (e: Exception) {
+            tts.language = if (bangla) BANGLA else ENGLISH
+        }
+        tts.setPitch(pitch + moodPitch(mood))
+        tts.setSpeechRate(rate)
+    }
+
     override suspend fun synth(text: String, bangla: Boolean, mood: String, out: File): Boolean {
-        if (!ready.await()) return false
-        val id = "marin-${counter++}"
+        if (!awaitReady()) return false
+        val id = "file-${counter.incrementAndGet()}"
         val done = CompletableDeferred<Boolean>()
         pending[id] = done
-        withContext(Dispatchers.Main) {
-            val voice = pickVoice(bangla)
-            if (voice != null) tts.voice = voice else tts.language = if (bangla) BANGLA else ENGLISH
-            tts.setPitch(pitch + moodPitch(mood))
-            tts.setSpeechRate(rate)
-            if (tts.synthesizeToFile(text, Bundle(), out, id) != TextToSpeech.SUCCESS) {
-                pending.remove(id)
-                done.complete(false)
-            }
+        val queued = withContext(Dispatchers.Main) {
+            prepare(bangla, mood)
+            tts.synthesizeToFile(text, Bundle(), out, id) == TextToSpeech.SUCCESS
         }
-        return withTimeoutOrNull(30_000) { done.await() } ?: false
+        if (!queued) {
+            pending.remove(id)
+            return false
+        }
+        val ok = withTimeoutOrNull(12_000L + text.length * 60L) { done.await() } ?: false
+        pending.remove(id)
+        return ok && out.length() > 100
+    }
+
+    /** Plays the sentence straight through the engine (used when file playback isn't possible). */
+    suspend fun speakDirect(text: String, bangla: Boolean, mood: String): Boolean {
+        if (!awaitReady()) return false
+        val id = "say-${counter.incrementAndGet()}"
+        val done = CompletableDeferred<Boolean>()
+        pending[id] = done
+        gotWordEvents = false
+        directId = id
+        val queued = withContext(Dispatchers.Main) {
+            prepare(bangla, mood)
+            tts.speak(text, TextToSpeech.QUEUE_ADD, Bundle(), id) == TextToSpeech.SUCCESS
+        }
+        if (!queued) {
+            pending.remove(id)
+            directId = null
+            return false
+        }
+        val ok = withTimeoutOrNull(30_000L + text.length * 150L) { done.await() } ?: false
+        pending.remove(id)
+        directSpeaking = false
+        return ok
+    }
+
+    fun stopAll() {
+        directSpeaking = false
+        directId = null
+        if (readyFlag) try { tts.stop() } catch (_: Exception) {}
+        pending.values.forEach { it.complete(false) }
+        pending.clear()
+    }
+
+    /** True when the phone has no voice data for this language. */
+    fun languageMissing(bangla: Boolean): Boolean = try {
+        readyFlag && tts.isLanguageAvailable(if (bangla) BANGLA else ENGLISH) < TextToSpeech.LANG_AVAILABLE
+    } catch (e: Exception) {
+        false
     }
 
     /** Voices available on this phone for a language, best first. */
@@ -113,11 +197,12 @@ class PhoneSynth(context: Context) : Synth {
     }
 
     fun shutdown() {
-        tts.stop()
-        tts.shutdown()
+        stopAll()
+        try { tts.shutdown() } catch (_: Exception) {}
     }
 
     companion object {
+        const val GOOGLE_TTS = "com.google.android.tts"
         val BANGLA: Locale = Locale("bn", "BD")
         val ENGLISH: Locale = Locale.US
         private val FEMALE_HINTS = listOf(
@@ -132,6 +217,13 @@ class PhoneSynth(context: Context) : Synth {
             "sad" -> -0.06f
             "shy", "love" -> 0.02f
             else -> 0f
+        }
+
+        fun isInstalled(context: Context, pkg: String): Boolean = try {
+            context.packageManager.getPackageInfo(pkg, 0)
+            true
+        } catch (e: Exception) {
+            false
         }
     }
 }

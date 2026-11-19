@@ -92,12 +92,14 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
                 phase = Phase.SPEAKING
             } else if (phase == Phase.SPEAKING || phase == Phase.THINKING) {
                 phase = Phase.IDLE
-                if (autoListen && screen == Screen.HOME && !stoppedByUser) startListening()
+                if (autoListen && screen == Screen.HOME && !stoppedByUser && hasMicPermission()) startListening()
             }
             if (!speaking) stoppedByUser = false
         }
         voice.onSentence = { subtitle = it }
-        voice.onVoiceError = { showNotice(it) }
+        voice.onVoiceError = { showNotice(it, 7000) }
+        // If she couldn't speak at all, at least show what she said.
+        voice.onUnspoken = { text -> showNotice("মারিন: $text", 12000) }
 
         ears.onLevel = { micLevel = it }
         ears.onPartial = { heardText = it }
@@ -114,15 +116,36 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
                 "network" -> showNotice("ইন্টারনেট দুর্বল, আবার চেষ্টা করুন · Network problem")
                 "permission" -> showNotice("মাইক্রোফোনের অনুমতি দিন · Please allow the microphone")
                 "language" -> showNotice("এই ভাষায় শোনা যাচ্ছে না, Google app আপডেট করুন · Language not supported")
+                "silence" -> showNotice("কিছু শুনতে পাইনি, আবার বড় বোতাম চেপে বলো · I didn't hear anything, tap and speak again")
                 "error" -> showNotice("শুনতে সমস্যা হয়েছে, আবার চাপুন · Couldn't hear, tap again")
+                "unavailable" -> {
+                    // The in-app recogniser isn't working on this phone: use Google's voice typing window.
+                    useDialogMic = true
+                    prefs.dialogMic = true
+                    dialogMicRequest++
+                }
             }
         }
+    }
+
+    /** Details of the last crash or serious error, if any (shown in Settings). */
+    var problemReport by mutableStateOf(com.marin.talkingai.data.CrashLog.read(app))
+        private set
+
+    fun refreshProblemReport() {
+        problemReport = com.marin.talkingai.data.CrashLog.read(getApplication<Application>())
+    }
+
+    fun clearProblemReport() {
+        com.marin.talkingai.data.CrashLog.clear(getApplication<Application>())
+        problemReport = null
     }
 
     /** Say hello once when the app opens. */
     fun greetOnce() {
         if (greeted) return
         greeted = true
+        if (problemReport != null) showNotice("আগের বার একটা সমস্যা হয়েছিল। Settings → Problem report দেখুন · A problem report is waiting in Settings", 8000)
         viewModelScope.launch {
             delay(1200)
             if (phase != Phase.IDLE) return@launch
@@ -154,6 +177,17 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** When true, the Google voice-typing window is used instead of the in-app listener. */
+    var useDialogMic by mutableStateOf(prefs.dialogMic)
+    /** Incremented to ask the screen to open the Google voice-typing window. */
+    var dialogMicRequest by mutableStateOf(0)
+        private set
+    var dialogMicHandled = 0
+
+    fun hasMicPermission() = androidx.core.content.ContextCompat.checkSelfPermission(
+        getApplication<Application>(), android.Manifest.permission.RECORD_AUDIO,
+    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
     fun startListening() {
         if (phase == Phase.THINKING) return
         if (voice.isSpeaking) {
@@ -162,8 +196,29 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         }
         heardText = ""
         micLevel = 0f
+        if (useDialogMic || !ears.available) {
+            phase = Phase.IDLE
+            dialogMicRequest++
+            return
+        }
         phase = Phase.LISTENING
-        ears.start(micLanguage)
+        try {
+            ears.start(micLanguage)
+        } catch (e: Throwable) {
+            phase = Phase.IDLE
+            useDialogMic = true
+            dialogMicRequest++
+        }
+    }
+
+    /** Text from the Google voice-typing window. */
+    fun onDialogResult(text: String?) {
+        if (text.isNullOrBlank()) {
+            showNotice("কিছু শুনতে পাইনি · I didn't hear anything")
+        } else {
+            heardText = text
+            send(text)
+        }
     }
 
     fun cancelListening() {
@@ -191,8 +246,9 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         mood = "thinking"
         viewModelScope.launch {
             try {
-                val reply = withContext(Dispatchers.IO) {
-                    brain.reply(
+                val reply = kotlinx.coroutines.withTimeoutOrNull(100_000) {
+                    withContext(Dispatchers.IO) {
+                        brain.reply(
                         apiKey = prefs.apiKey,
                         model = prefs.model,
                         history = messages.toList(),
@@ -200,8 +256,9 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
                         userName = prefs.userName,
                         language = prefs.replyLanguage,
                         firstMetAt = prefs.firstMetAt,
-                    )
-                }
+                        )
+                    }
+                } ?: throw MarinException("উত্তর আসতে অনেক দেরি হচ্ছে। ইন্টারনেট দেখে আবার চেষ্টা করুন · No reply in time — check the internet and try again.")
                 messages += ChatMessage(fromUser = false, text = reply.text)
                 store.saveMessages(messages)
                 addMemories(reply.newMemories, taughtByUser = false)
@@ -213,8 +270,12 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
                 voice.speak(reply.text, reply.mood)
             } catch (e: MarinException) {
                 fail(e.message ?: "Error")
-            } catch (e: Exception) {
-                fail("কিছু একটা সমস্যা হয়েছে · Something went wrong: ${e.message}")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Never crash: show the problem and keep a report for Settings.
+                com.marin.talkingai.data.CrashLog.record(getApplication<Application>(), "Reply failed", e)
+                fail("সমস্যা হয়েছে · Problem: ${e.javaClass.simpleName}: ${e.message ?: ""}\nSettings → Problem report")
             }
         }
     }
@@ -283,7 +344,14 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         val key = apiKey
         val m = model
         viewModelScope.launch {
-            val problem = withContext(Dispatchers.IO) { brain.testKey(key, m) }
+            val problem = try {
+                withContext(Dispatchers.IO) { brain.testKey(key, m) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                com.marin.talkingai.data.CrashLog.record(getApplication<Application>(), "Key test failed", e)
+                "${e.javaClass.simpleName}: ${e.message ?: ""}"
+            }
             keyTest = problem ?: "ok"
             if (problem == null) saveSettings()
         }
@@ -307,6 +375,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         prefs.azureBanglaVoice = azureBanglaVoice
         prefs.azureEnglishVoice = azureEnglishVoice
         prefs.model = model
+        prefs.dialogMic = useDialogMic
         applyVoiceSettings()
     }
 

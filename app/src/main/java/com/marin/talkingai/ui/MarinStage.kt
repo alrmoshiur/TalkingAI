@@ -149,7 +149,14 @@ fun MarinStage(
 ) {
     val context = LocalContext.current
     val art by produceState<StageArt?>(null) {
-        value = withContext(Dispatchers.Default) { StageArt.load(context) }
+        value = withContext(Dispatchers.Default) {
+            try {
+                StageArt.load(context)
+            } catch (e: Throwable) {
+                com.marin.talkingai.data.CrashLog.record(context, "Could not load Marin's pictures", e)
+                null
+            }
+        }
     }
     val anim = remember { Animator() }
     var frame by remember { mutableLongStateOf(0L) }

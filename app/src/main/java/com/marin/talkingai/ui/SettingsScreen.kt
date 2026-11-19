@@ -66,7 +66,12 @@ fun SettingsScreen(vm: MarinViewModel) {
         vm.saveSettings()
         vm.screen = Screen.HOME
     }
-    fun open(url: String) = context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    fun open(url: String) = try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (e: Exception) {
+        vm.showNotice("Open this in your browser: $url", 8000)
+    }
+    androidx.compose.runtime.LaunchedEffect(Unit) { vm.refreshProblemReport() }
 
     Column(Modifier.fillMaxSize().background(NightBrown).statusBarsPadding().navigationBarsPadding().imePadding()) {
         Header("Settings / সেটিংস", onBack = back)
@@ -180,7 +185,23 @@ fun SettingsScreen(vm: MarinViewModel) {
 
             Section("Talking") {
                 SwitchRow("Hands-free: listen again after she speaks", vm.autoListen) { vm.autoListen = it }
+                SwitchRow("Use Google voice-typing window for the mic (if she can't hear you)", vm.useDialogMic) { vm.useDialogMic = it }
                 SwitchRow("Show subtitles of what she says", vm.showSubtitles) { vm.showSubtitles = it }
+            }
+
+            val report = vm.problemReport
+            Section("Problem report / সমস্যার রিপোর্ট") {
+                if (report == null) {
+                    Hint("কোনো সমস্যা রেকর্ড হয়নি · No problems recorded.")
+                } else {
+                    Hint("অ্যাপ বন্ধ হয়ে গেলে বা বড় কোনো সমস্যা হলে এখানে বিস্তারিত থাকে। 'Copy' চেপে এটা ডেভেলপারকে পাঠান (এতে আপনার key থাকে না)।\nCopy this and send it to the developer — it doesn't contain your key.")
+                    Text(report.take(1500), fontSize = 11.sp, lineHeight = 14.sp, color = SoftText.copy(alpha = 0.85f))
+                    Row {
+                        OutlinedButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(report)) }) { Text("Copy") }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(onClick = { vm.clearProblemReport() }) { Text("Clear") }
+                    }
+                }
             }
 
             Button(onClick = back, modifier = Modifier.fillMaxWidth().height(50.dp)) {
