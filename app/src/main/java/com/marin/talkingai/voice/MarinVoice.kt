@@ -36,6 +36,11 @@ class MarinVoice(context: Context) {
     /** The user's own (cloned) voice for the current character, or "". */
     var customVoiceId = ""
     private val useCustom: Boolean get() = customVoiceId.isNotBlank() && eleven.ready
+    /** Voice Match profiles of the user's own voices (id → profile). */
+    @Volatile var localProfiles: Map<String, VoiceProfile> = emptyMap()
+    /** How each built-in voice sounds before matching (measured once per session). */
+    private val calibration = java.util.concurrent.ConcurrentHashMap<String, VoiceProfile>()
+
     /** Voice used by the reply being spoken right now (fixed when it starts). */
     @Volatile private var activeVoiceId = ""
 
@@ -112,7 +117,7 @@ class MarinVoice(context: Context) {
             val all = StringBuffer()
             val unspoken = StringBuffer()
             try {
-                val cloud = useAzure || (activeVoiceId.isNotBlank() && eleven.ready)
+                val cloud = useAzure || (activeVoiceId.isNotBlank() && !activeVoiceId.startsWith(LOCAL) && eleven.ready)
                 val phoneOk = if (cloud) phone.isReady else phone.awaitReady()
                 if (!cloud && !phoneOk) {
                     withContext(Dispatchers.Main) {
@@ -196,7 +201,15 @@ class MarinVoice(context: Context) {
     }
 
     private suspend fun synthOne(text: String, bangla: Boolean, mood: String, out: File): Boolean {
-        if (activeVoiceId.isNotBlank() && eleven.ready) {
+        val local = if (activeVoiceId.startsWith(LOCAL)) localProfiles[activeVoiceId] else null
+        if (local != null) {
+            try {
+                if (synthMatched(text, bangla, mood, out, local)) return true
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { onVoiceError?.invoke("Voice Match error — using the normal voice") }
+            }
+        }
+        if (activeVoiceId.isNotBlank() && !activeVoiceId.startsWith(LOCAL) && eleven.ready) {
             try {
                 if (eleven.synth(activeVoiceId, text, bangla, mood, out)) return true
             } catch (e: VoiceException) {
@@ -215,6 +228,60 @@ class MarinVoice(context: Context) {
             }
         }
         return phone.synth(text, bangla, mood, out)
+    }
+
+    /** Normal voice (Azure or phone) with an exact pitch factor. */
+    private suspend fun synthBase(text: String, bangla: Boolean, mood: String, out: File, pitch: Float): Boolean {
+        if (useAzure) {
+            try {
+                if (azure.synth(text, bangla, mood, out, pitch)) return true
+            } catch (_: Exception) {}
+        }
+        return phone.synth(text, bangla, mood, out, pitch)
+    }
+
+    private fun engineKey(bangla: Boolean) =
+        if (useAzure) "azure:" + (if (bangla) azure.banglaVoice else azure.englishVoice) + ":" + azure.rate
+        else "phone:" + (if (bangla) "bn:" + phone.banglaVoiceName else "en:" + phone.englishVoiceName) + ":" + phone.rate
+
+    /** Measures how the built-in voice sounds, once per voice. */
+    private suspend fun calibrate(bangla: Boolean): VoiceProfile? {
+        val key = engineKey(bangla)
+        calibration[key]?.let { return it }
+        val f = File(cacheDir, "calib.wav")
+        try {
+            val text = if (bangla) CALIB_BN else CALIB_EN
+            if (!synthBase(text, bangla, "calm", f, 1f)) return null
+            val c = WavClip.read(f, text) ?: return null
+            val floats = FloatArray(c.frames) { c.pcm[it * c.channels] / 32768f }
+            val prof = withContext(Dispatchers.Default) { VoiceMatch.analyse(floats, c.sampleRate) } ?: return null
+            calibration[key] = prof
+            return prof
+        } finally {
+            f.delete()
+        }
+    }
+
+    /** Speaks with the built-in voice reshaped to the user's own voice (free, on the phone). */
+    private suspend fun synthMatched(text: String, bangla: Boolean, mood: String, out: File, user: VoiceProfile): Boolean {
+        val tts = calibrate(bangla) ?: return false
+        val alpha = VoiceMatch.bestAlpha(user, tts)
+        val gains = VoiceMatch.eqGains(user, tts, alpha)
+        // Ask the engine for the pitch that, after the formant shift, lands on the user's pitch.
+        val pitch = (user.f0 / (tts.f0 * alpha)).toFloat().coerceIn(0.5f, 2.0f)
+        val raw = File(out.parentFile, out.name + ".raw.wav")
+        try {
+            if (!synthBase(text, bangla, mood, raw, pitch)) return false
+            val c = WavClip.read(raw, text) ?: return false
+            val mono = if (c.channels == 1) c.pcm else ShortArray(c.frames) { c.pcm[it * c.channels] }
+            val shaped = withContext(Dispatchers.Default) { VoiceMatch.process(mono, c.sampleRate, alpha, gains) }
+            val bytes = java.nio.ByteBuffer.allocate(shaped.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            shaped.forEach { bytes.putShort(it) }
+            ElevenLabs.writeWav(out, bytes.array(), c.sampleRate)
+            return true
+        } finally {
+            raw.delete()
+        }
     }
 
     /** Plays a clip with lip-sync. Returns false if this phone can't play it this way. */
@@ -298,6 +365,11 @@ class MarinVoice(context: Context) {
     }
 
     companion object {
+        /** Ids of Voice Match voices start with this. */
+        const val LOCAL = "local:"
+        private const val CALIB_BN = "আজ আকাশটা খুব সুন্দর, চলো একটু গল্প করি আর মন খুলে হাসি। তুমি কেমন আছ?"
+        private const val CALIB_EN = "Hello there! Today is a lovely day, and I would really love to chat with you for a while."
+
         /** Removes emoji, markdown and similar things a voice shouldn't read out. */
         fun cleanForSpeech(text: String): String = text
             .replace(Regex("[\\p{So}\\p{Cn}\\x{1F000}-\\x{1FAFF}\\x{2600}-\\x{27BF}\\x{FE0F}\\x{200D}]"), " ")

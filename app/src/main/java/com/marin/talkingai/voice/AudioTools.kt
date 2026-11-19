@@ -71,7 +71,7 @@ object AudioTools {
         }
     }
 
-    /** Records from the microphone into a WAV file until [stop] is called (max 15 s). */
+    /** Records from the microphone into a WAV file until [stop] is called (or [maxSeconds]). */
     class Recorder {
         @Volatile private var stopNow = false
         var onLevel: ((Float) -> Unit)? = null
@@ -82,7 +82,7 @@ object AudioTools {
         }
 
         @SuppressLint("MissingPermission")
-        suspend fun record(out: File): Boolean = withContext(Dispatchers.IO) {
+        suspend fun record(out: File, maxSeconds: Int = 15): Boolean = withContext(Dispatchers.IO) {
             stopNow = false
             val rate = 16000
             val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -97,7 +97,7 @@ object AudioTools {
             try {
                 rec.startRecording()
                 var n = 0
-                while (!stopNow && currentCoroutineContext().isActive && n < 15 * 50) {
+                while (!stopNow && currentCoroutineContext().isActive && n < maxSeconds * 50) {
                     val r = rec.read(frame, 0, frame.size)
                     if (r <= 0) break
                     var sum = 0.0

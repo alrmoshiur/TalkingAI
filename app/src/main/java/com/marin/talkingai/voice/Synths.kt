@@ -21,7 +21,8 @@ class VoiceException(message: String) : Exception(message)
 
 /** Turns a sentence into a WAV file. */
 interface Synth {
-    suspend fun synth(text: String, bangla: Boolean, mood: String, out: File): Boolean
+    /** [pitchOverride]: exact pitch factor to use instead of the user's pitch setting (Voice Match). */
+    suspend fun synth(text: String, bangla: Boolean, mood: String, out: File, pitchOverride: Float? = null): Boolean
 }
 
 /** The phone's own text-to-speech engine (free, works offline with Google TTS). */
@@ -96,24 +97,24 @@ class PhoneSynth(context: Context) : Synth {
     /** Waits (up to a few seconds) for the engine to start. */
     suspend fun awaitReady(): Boolean = withTimeoutOrNull(8_000) { ready.await() } ?: false
 
-    private fun prepare(bangla: Boolean, mood: String) {
+    private fun prepare(bangla: Boolean, mood: String, pitchOverride: Float? = null) {
         val voice = pickVoice(bangla)
         try {
             if (voice != null) tts.voice = voice else tts.language = if (bangla) BANGLA else ENGLISH
         } catch (e: Exception) {
             tts.language = if (bangla) BANGLA else ENGLISH
         }
-        tts.setPitch(pitch + moodPitch(mood))
+        tts.setPitch(if (pitchOverride != null) pitchOverride * (1f + moodPitch(mood)) else pitch + moodPitch(mood))
         tts.setSpeechRate(rate)
     }
 
-    override suspend fun synth(text: String, bangla: Boolean, mood: String, out: File): Boolean {
+    override suspend fun synth(text: String, bangla: Boolean, mood: String, out: File, pitchOverride: Float?): Boolean {
         if (!awaitReady()) return false
         val id = "file-${counter.incrementAndGet()}"
         val done = CompletableDeferred<Boolean>()
         pending[id] = done
         val queued = withContext(Dispatchers.Main) {
-            prepare(bangla, mood)
+            prepare(bangla, mood, pitchOverride)
             tts.synthesizeToFile(text, Bundle(), out, id) == TextToSpeech.SUCCESS
         }
         if (!queued) {
@@ -240,11 +241,15 @@ class AzureSynth : Synth {
     var pitch = 1.12f
     var rate = 1.0f
 
-    override suspend fun synth(text: String, bangla: Boolean, mood: String, out: File): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun synth(text: String, bangla: Boolean, mood: String, out: File, pitchOverride: Float?): Boolean = withContext(Dispatchers.IO) {
         if (key.isBlank()) throw VoiceException("Azure key missing")
         val voice = if (bangla) banglaVoice else englishVoice
         val lang = voice.substring(0, 5)
-        val pitchPct = ((pitch - 1f) * 50f + PhoneSynth.moodPitch(mood) * 100f).toInt()
+        val pitchPct = if (pitchOverride != null) {
+            ((pitchOverride - 1f) * 100f + PhoneSynth.moodPitch(mood) * 100f).toInt().coerceIn(-50, 100)
+        } else {
+            ((pitch - 1f) * 50f + PhoneSynth.moodPitch(mood) * 100f).toInt()
+        }
         val ratePct = ((rate - 1f) * 100f).toInt()
         val style = azureStyle(mood)
         val inner = "<prosody pitch=\"${signed(pitchPct)}%\" rate=\"${signed(ratePct)}%\">${escape(text)}</prosody>"

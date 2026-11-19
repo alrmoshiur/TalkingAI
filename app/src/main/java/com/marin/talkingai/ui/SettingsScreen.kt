@@ -162,7 +162,7 @@ fun SettingsScreen(vm: MarinViewModel) {
             }
 
             Section("🎙️ নিজের কণ্ঠ · Your own voice") {
-                Hint("নিজের কণ্ঠের MP4/অডিও দিয়ে একটা ভয়েস বানান, তারপর মারিন বা শিনোবু সেই কণ্ঠে কথা বলবে (ElevenLabs)।\nMake a voice from your own recording and let a character speak with it.")
+                Hint("নিজের কণ্ঠের MP3/অডিও দিন বা রেকর্ড করুন — মারিন বা শিনোবু আপনার কণ্ঠের ধরনে কথা বলবে। ফ্রি Voice Match, কোনো subscription লাগে না।\nGive an MP3 of your voice (or record it) and a character will speak in your kind of voice — free, on the phone.")
                 Button(onClick = {
                     vm.saveSettings()
                     vm.screen = Screen.VOICES

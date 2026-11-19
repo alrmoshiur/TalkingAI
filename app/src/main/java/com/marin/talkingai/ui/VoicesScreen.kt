@@ -79,16 +79,83 @@ fun VoicesScreen(vm: MarinViewModel) {
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Section("কীভাবে কাজ করে · How it works") {
+            Section("🎙️ Voice Match — ফ্রি, ফোনেই কাজ করে") {
                 Hint(
-                    "আপনার নিজের কণ্ঠের একটা ভিডিও (MP4) বা অডিও ফাইল দিন। ElevenLabs সেই কণ্ঠের মতো একটা ভয়েস তৈরি করবে, আর মারিন বা শিনোবু সেই কণ্ঠে কথা বলবে।\n\n" +
-                        "• ১–৩ মিনিটের পরিষ্কার কথা সবচেয়ে ভালো (পেছনে গান বা শব্দ ছাড়া)।\n" +
-                        "• শুধু নিজের কণ্ঠ, অথবা যার কণ্ঠ তার স্পষ্ট অনুমতি নিয়ে। অনুমতি ছাড়া অন্য কারো (অভিনেতা/অভিনেত্রী, পরিচিত মানুষ) কণ্ঠ নকল করা নিষেধ এবং অন্যায়।\n" +
-                        "• ElevenLabs-এ ভয়েস তৈরি করতে সাধারণত তাদের paid প্ল্যান (Starter বা উপরে) লাগে।",
+                    "আপনার কণ্ঠের একটা MP3 / অডিও / ভিডিও ফাইল দিন, অথবা এখানেই ২০–৩০ সেকেন্ড কথা বলে রেকর্ড করুন। অ্যাপ আপনার কণ্ঠের পিচ (উঁচু/নিচু), গভীরতা আর রং মেপে নেয়, তারপর চরিত্রের প্রতিটা কথা সেই অনুযায়ী বদলে দেয়।\n\n" +
+                        "• কোনো subscription বা টাকা লাগে না, ইন্টারনেটে আপনার কণ্ঠ কোথাও পাঠানো হয় না।\n" +
+                        "• এটা আপনার কণ্ঠের ধরন আর রং মেলায় — হুবহু নকল নয় (হুবহু কপির জন্য বড় AI লাগে, যেটা নিচের paid অংশে আছে)।\n" +
+                        "• সবচেয়ে ভালো ফল: শান্ত ঘরে স্বাভাবিকভাবে কথা বলা ২০ সেকেন্ড বা বেশি, পেছনে গান ছাড়া।\n" +
+                        "• শুধু নিজের কণ্ঠ, অথবা যার কণ্ঠ তার অনুমতি নিয়ে।",
                 )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Voice name (e.g. My voice)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(onClick = { picker.launch(arrayOf("audio/*", "video/*")) }) {
+                    Text(if (fileUri == null) "Choose MP3 / audio / MP4 file" else "✓ $fileName")
+                }
+                Text("অথবা · or", fontSize = 13.sp, color = SoftText.copy(alpha = 0.7f))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = {
+                        if (vm.hasMicPermission()) vm.toggleSampleRecording() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }) {
+                        Text(if (vm.sampleRecording) "■ Stop" else if (vm.sampleRecorded) "↻ Record again" else "● Record my voice (30 s)")
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    if (vm.sampleRecording) {
+                        LinearProgressIndicator(progress = { vm.sampleLevel }, modifier = Modifier.weight(1f))
+                    } else if (vm.sampleRecorded) {
+                        Text("✓ রেকর্ড হয়েছে", color = Color(0xFF8BE39A))
+                    }
+                }
+                if (vm.sampleRecording) Hint("স্বাভাবিকভাবে যেকোনো কিছু বলুন — নিজের দিনের কথা, একটা গল্প… · Just talk naturally.")
+                Row(Modifier.fillMaxWidth().clickable { agreed = !agreed }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = agreed, onCheckedChange = { agreed = it })
+                    Text("কণ্ঠটা আমার নিজের, অথবা যার কণ্ঠ তার অনুমতি আছে · This is my voice or I have permission", fontSize = 13.sp)
+                }
+                Button(
+                    onClick = { vm.createLocalVoice(name, fileUri.takeIf { !vm.sampleRecorded }) },
+                    enabled = (fileUri != null || vm.sampleRecorded) && agreed && !vm.voiceBusy,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Text(if (vm.voiceBusy) "তৈরি হচ্ছে… · Working…" else "ফ্রি কণ্ঠ তৈরি করুন · Create free voice", fontWeight = FontWeight.Bold)
+                }
+                if (vm.voiceBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                if (vm.voiceWork.isNotBlank()) Text(vm.voiceWork, fontSize = 13.sp, color = SoftText.copy(alpha = 0.9f))
             }
 
-            Section("ElevenLabs API key") {
+            Section("আমার কণ্ঠগুলো · My voices") {
+                @Suppress("UNUSED_VARIABLE") val tick = vm.voiceAssignTick
+                if (vm.myVoices.isEmpty()) Hint("এখনও কোনো কণ্ঠ নেই · No voices yet.")
+                vm.myVoices.forEach { v ->
+                    Surface(color = Color.Black.copy(alpha = 0.25f), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(v.name, fontWeight = FontWeight.Bold, color = MarinGold)
+                            Characters.ALL.forEach { c ->
+                                val using = vm.customVoiceFor(c.id) == v.id
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(c.name, Modifier.weight(1f), fontSize = 14.sp)
+                                    if (using) {
+                                        OutlinedButton(onClick = { vm.assignVoice(c.id, "") }) { Text("✓ Using · Stop") }
+                                    } else {
+                                        Button(onClick = { vm.assignVoice(c.id, v.id) }) { Text("Use") }
+                                    }
+                                }
+                            }
+                            Row {
+                                OutlinedButton(onClick = { vm.testMyVoice(v.id) }) { Text("Test") }
+                                Spacer(Modifier.width(8.dp))
+                                TextButton(onClick = { vm.deleteVoice(v) }) { Text("Delete", color = Color(0xFFFF9A9A)) }
+                            }
+                        }
+                    }
+                }
+            }
+            Text("— অথবা হুবহু কপি (paid, ঐচ্ছিক) · Exact copy (paid, optional) —", color = SoftText.copy(alpha = 0.6f), fontSize = 13.sp)
+            Section("ElevenLabs API key (শুধু paid অংশের জন্য)") {
                 OutlinedTextField(
                     value = vm.elevenKey,
                     onValueChange = { vm.elevenKey = it.trim() },
@@ -105,7 +172,7 @@ fun VoicesScreen(vm: MarinViewModel) {
                 }) { Text("Get an ElevenLabs API key →") }
             }
 
-            Section("নতুন কণ্ঠ তৈরি · Make a new voice") {
+            Section("ElevenLabs দিয়ে কণ্ঠ তৈরি (paid) · Make an exact copy") {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -161,33 +228,6 @@ fun VoicesScreen(vm: MarinViewModel) {
                 if (vm.voiceWork.isNotBlank()) Text(vm.voiceWork, fontSize = 13.sp, color = SoftText.copy(alpha = 0.9f))
             }
 
-            Section("আমার কণ্ঠগুলো · My voices") {
-                @Suppress("UNUSED_VARIABLE") val tick = vm.voiceAssignTick
-                if (vm.myVoices.isEmpty()) Hint("এখনও কোনো কণ্ঠ নেই · No voices yet.")
-                vm.myVoices.forEach { v ->
-                    Surface(color = Color.Black.copy(alpha = 0.25f), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(v.name, fontWeight = FontWeight.Bold, color = MarinGold)
-                            Characters.ALL.forEach { c ->
-                                val using = vm.customVoiceFor(c.id) == v.id
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(c.name, Modifier.weight(1f), fontSize = 14.sp)
-                                    if (using) {
-                                        OutlinedButton(onClick = { vm.assignVoice(c.id, "") }) { Text("✓ Using · Stop") }
-                                    } else {
-                                        Button(onClick = { vm.assignVoice(c.id, v.id) }) { Text("Use") }
-                                    }
-                                }
-                            }
-                            Row {
-                                OutlinedButton(onClick = { vm.testMyVoice(v.id) }) { Text("Test") }
-                                Spacer(Modifier.width(8.dp))
-                                TextButton(onClick = { vm.deleteVoice(v) }) { Text("Delete", color = Color(0xFFFF9A9A)) }
-                            }
-                        }
-                    }
-                }
-            }
             Spacer(Modifier.height(24.dp))
         }
     }

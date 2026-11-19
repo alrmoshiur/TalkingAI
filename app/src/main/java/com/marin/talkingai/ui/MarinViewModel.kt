@@ -191,6 +191,98 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
 
     fun customVoiceFor(characterId: String) = prefs.customVoice(characterId)
 
+    // ----- Voice Match (free, on the phone) -----
+
+    var sampleRecording by mutableStateOf(false)
+        private set
+    var sampleRecorded by mutableStateOf(false)
+        private set
+    var sampleLevel by mutableStateOf(0f)
+        private set
+    private val sampleRecorder = com.marin.talkingai.voice.AudioTools.Recorder().apply { onLevel = { sampleLevel = it } }
+    private val sampleFile get() = java.io.File(getApplication<Application>().cacheDir, "my_voice_sample.wav")
+    private val profileDir get() = java.io.File(getApplication<Application>().filesDir, "voices").apply { mkdirs() }
+
+    private fun profileFile(id: String) = java.io.File(profileDir, id.removePrefix(com.marin.talkingai.voice.MarinVoice.LOCAL) + ".json")
+
+    private fun loadLocalProfiles() {
+        val map = HashMap<String, com.marin.talkingai.voice.VoiceProfile>()
+        for (v in myVoices) {
+            if (!v.id.startsWith(com.marin.talkingai.voice.MarinVoice.LOCAL)) continue
+            val f = profileFile(v.id)
+            if (f.exists()) com.marin.talkingai.voice.VoiceProfile.fromJson(f.readText())?.let { map[v.id] = it }
+        }
+        voice.localProfiles = map
+    }
+
+    init {
+        // Runs after the voice list above exists.
+        loadLocalProfiles()
+    }
+
+    /** Record your own voice for Voice Match (up to 30 s). */
+    fun toggleSampleRecording() {
+        if (sampleRecording) {
+            sampleRecorder.stop()
+            return
+        }
+        if (!hasMicPermission()) {
+            voiceWork = "মাইক্রোফোনের অনুমতি দিন · Please allow the microphone"
+            return
+        }
+        stopSpeaking()
+        cancelListening()
+        sampleRecording = true
+        viewModelScope.launch {
+            val ok = try { sampleRecorder.record(sampleFile, maxSeconds = 30) } catch (e: Throwable) { false }
+            sampleRecording = false
+            sampleRecorded = ok
+            voiceWork = if (ok) "✓ রেকর্ড হয়েছে · Recorded" else "রেকর্ড হয়নি, আবার চেষ্টা করুন · Recording failed"
+        }
+    }
+
+    /** Measures the user's voice (from a file, or from the recording) and saves it as a voice. */
+    fun createLocalVoice(name: String, uri: android.net.Uri?) {
+        if (voiceBusy) return
+        voiceBusy = true
+        voiceWork = "আপনার কণ্ঠ বিশ্লেষণ হচ্ছে… · Studying your voice…"
+        viewModelScope.launch {
+            try {
+                val app = getApplication<Application>()
+                val profile = withContext(Dispatchers.Default) {
+                    val audio = if (uri != null) {
+                        com.marin.talkingai.voice.VoiceMatch.decode(app, uri)
+                    } else {
+                        com.marin.talkingai.voice.WavClip.read(sampleFile, "")?.let { c ->
+                            FloatArray(c.frames) { c.pcm[it * c.channels] / 32768f } to c.sampleRate
+                        }
+                    } ?: throw com.marin.talkingai.voice.VoiceException("ফাইলটা পড়া যায়নি বা এতে শব্দ নেই · Couldn't read sound from this file")
+                    com.marin.talkingai.voice.VoiceMatch.analyse(audio.first, audio.second)
+                } ?: throw com.marin.talkingai.voice.VoiceException(
+                    "যথেষ্ট পরিষ্কার কথা পাওয়া যায়নি। অন্তত ১০–২০ সেকেন্ড স্পষ্ট কথা থাকা ফাইল দিন (পেছনে গান ছাড়া)। · Not enough clear speech — use 10–20 s or more of talking without music.",
+                )
+                val id = com.marin.talkingai.voice.MarinVoice.LOCAL + java.util.UUID.randomUUID().toString().take(8)
+                profileFile(id).writeText(profile.toJson())
+                val v = com.marin.talkingai.data.MyVoice(id, name.ifBlank { "My voice" }, System.currentTimeMillis())
+                myVoices += v
+                prefs.myVoices = myVoices.toList()
+                loadLocalProfiles()
+                sampleRecorded = false
+                sampleFile.delete()
+                val kind = if (profile.f0 < 165f) "গভীর (deeper)" else "উঁচু (higher)"
+                voiceWork = "✓ কণ্ঠ তৈরি! আপনার গড় পিচ ${profile.f0.toInt()} Hz, $kind। নিচে কোন চরিত্র ব্যবহার করবে বেছে নিন।"
+            } catch (e: com.marin.talkingai.voice.VoiceException) {
+                voiceWork = e.message ?: "Error"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                voiceWork = "সমস্যা হয়েছে · Problem: ${e.javaClass.simpleName}: ${e.message ?: ""}"
+            } finally {
+                voiceBusy = false
+            }
+        }
+    }
+
     fun toggleConsentRecording() {
         if (consentRecording) {
             recorder.stop()
@@ -270,12 +362,14 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteVoice(v: com.marin.talkingai.data.MyVoice) {
+        if (v.id.startsWith(com.marin.talkingai.voice.MarinVoice.LOCAL)) profileFile(v.id).delete()
         myVoices.remove(v)
         prefs.myVoices = myVoices.toList()
         Characters.ALL.forEach { c -> if (prefs.customVoice(c.id) == v.id) prefs.setCustomVoice(c.id, "") }
         voiceAssignTick++
         applyVoiceSettings()
-        viewModelScope.launch { voice.eleven.deleteVoice(v.id) }
+        loadLocalProfiles()
+        if (!v.id.startsWith(com.marin.talkingai.voice.MarinVoice.LOCAL)) viewModelScope.launch { voice.eleven.deleteVoice(v.id) }
     }
 
     /** Switch to another character: her own conversation, voice and pictures. */
