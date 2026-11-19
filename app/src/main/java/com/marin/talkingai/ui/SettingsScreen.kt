@@ -161,6 +161,14 @@ fun SettingsScreen(vm: MarinViewModel) {
                 )
             }
 
+            Section("🎙️ নিজের কণ্ঠ · Your own voice") {
+                Hint("নিজের কণ্ঠের MP4/অডিও দিয়ে একটা ভয়েস বানান, তারপর মারিন বা শিনোবু সেই কণ্ঠে কথা বলবে (ElevenLabs)।\nMake a voice from your own recording and let a character speak with it.")
+                Button(onClick = {
+                    vm.saveSettings()
+                    vm.screen = Screen.VOICES
+                }) { Text("My voices / নিজের কণ্ঠ →") }
+            }
+
             Section("Phone voice (Azure key না থাকলে)") {
                 if (vm.voice.phone.engineName == null) {
                     Hint("এই ফোনে Google-এর কণ্ঠ ইঞ্জিন নেই। Play Store থেকে 'Speech Recognition & Synthesis from Google' ইনস্টল করুন, অথবা উপরে Azure key দিন।\nNo Google voice engine on this phone — install it from Play Store or use Azure.")

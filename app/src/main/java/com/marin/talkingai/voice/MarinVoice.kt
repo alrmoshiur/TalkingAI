@@ -32,6 +32,12 @@ class MarinVoice(context: Context) {
     val phone = PhoneSynth(context)
     val azure = AzureSynth()
     var useAzure = false
+    val eleven = ElevenLabs()
+    /** The user's own (cloned) voice for the current character, or "". */
+    var customVoiceId = ""
+    private val useCustom: Boolean get() = customVoiceId.isNotBlank() && eleven.ready
+    /** Voice used by the reply being spoken right now (fixed when it starts). */
+    @Volatile private var activeVoiceId = ""
 
     /** Called on the main thread. */
     var onSpeakingChanged: ((Boolean) -> Unit)? = null
@@ -84,8 +90,8 @@ class MarinVoice(context: Context) {
     var onMood: ((String) -> Unit)? = null
 
     /** Speaks a whole reply. */
-    fun speak(text: String, mood: String = "calm") {
-        val ch = speakStream(mood)
+    fun speak(text: String, mood: String = "calm", voiceOverride: String? = null) {
+        val ch = speakStream(mood, voiceOverride)
         ch.trySend(text)
         ch.close()
     }
@@ -95,8 +101,9 @@ class MarinVoice(context: Context) {
      * sentences as soon as they are ready, then close(). She starts talking on
      * the first sentence while the rest is still being written.
      */
-    fun speakStream(mood: String = "calm"): SendChannel<String> {
+    fun speakStream(mood: String = "calm", voiceOverride: String? = null): SendChannel<String> {
         stop()
+        activeVoiceId = voiceOverride ?: customVoiceId
         val input = Channel<String>(Channel.UNLIMITED)
         val gen = ++generation
         job = scope.launch {
@@ -105,8 +112,9 @@ class MarinVoice(context: Context) {
             val all = StringBuffer()
             val unspoken = StringBuffer()
             try {
-                val phoneOk = if (useAzure) phone.isReady else phone.awaitReady()
-                if (!useAzure && !phoneOk) {
+                val cloud = useAzure || (activeVoiceId.isNotBlank() && eleven.ready)
+                val phoneOk = if (cloud) phone.isReady else phone.awaitReady()
+                if (!cloud && !phoneOk) {
                     withContext(Dispatchers.Main) {
                         onVoiceError?.invoke("এই ফোনের নিজস্ব কণ্ঠ কাজ করছে না। Settings-এ Azure voice চালু করুন · This phone has no working voice — turn on the Azure voice in Settings")
                     }
@@ -121,19 +129,19 @@ class MarinVoice(context: Context) {
                         }
                         all.append(piece).append(' ')
                         for ((bangla, sentence) in splitByScript(cleanForSpeech(piece))) {
-                            if (!useAzure && bangla && !warnedMissingBangla && phoneOk && phone.languageMissing(true)) {
+                            if (!cloud && bangla && !warnedMissingBangla && phoneOk && phone.languageMissing(true)) {
                                 warnedMissingBangla = true
                                 withContext(Dispatchers.Main) {
                                     onVoiceError?.invoke("ফোনে বাংলা কণ্ঠ নেই। সুন্দর বাংলার জন্য Settings-এ Azure voice চালু করুন · No Bangla voice on this phone — use the Azure voice")
                                 }
                             }
-                            val c = if (filePlaybackBroken && !useAzure) null else makeClip(sentence, bangla, mood, File(cacheDir, "s$gen-${i++}.wav"))
+                            val c = if (filePlaybackBroken && !cloud) null else makeClip(sentence, bangla, mood, File(cacheDir, "s$gen-${i++}.wav"))
                             items.send(Item(sentence, bangla, c))
                         }
                     }
                     items.close()
                 }
-                val noBangla = !useAzure && phoneOk && phone.languageMissing(true)
+                val noBangla = !cloud && phoneOk && phone.languageMissing(true)
                 for (item in items) {
                     if (item.mood != null) {
                         withContext(Dispatchers.Main) { if (gen == generation) onMood?.invoke(item.mood) }
@@ -177,10 +185,10 @@ class MarinVoice(context: Context) {
             val ok = synthOne(text, bangla, mood, f)
             val c = if (ok) WavClip.read(f, text)?.takeIf { !it.isSilent } else null
             // If the phone engine can't make audio files, speak directly from now on.
-            if (c == null && !useAzure && currentCoroutineContext().isActive) filePlaybackBroken = true
+            if (c == null && !useAzure && !useCustom && currentCoroutineContext().isActive) filePlaybackBroken = true
             c
         } catch (e: Exception) {
-            if (!useAzure && currentCoroutineContext().isActive) filePlaybackBroken = true
+            if (!useAzure && !useCustom && currentCoroutineContext().isActive) filePlaybackBroken = true
             null
         } finally {
             f.delete()
@@ -188,6 +196,15 @@ class MarinVoice(context: Context) {
     }
 
     private suspend fun synthOne(text: String, bangla: Boolean, mood: String, out: File): Boolean {
+        if (activeVoiceId.isNotBlank() && eleven.ready) {
+            try {
+                if (eleven.synth(activeVoiceId, text, bangla, mood, out)) return true
+            } catch (e: VoiceException) {
+                withContext(Dispatchers.Main) { onVoiceError?.invoke("${e.message} — using the normal voice") }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { onVoiceError?.invoke("ElevenLabs unreachable — using the normal voice") }
+            }
+        }
         if (useAzure) {
             try {
                 if (azure.synth(text, bangla, mood, out)) return true

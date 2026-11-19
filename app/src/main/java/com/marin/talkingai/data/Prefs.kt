@@ -24,6 +24,8 @@ enum class VoiceEngine(val code: String) {
     }
 }
 
+data class MyVoice(val id: String, val name: String, val time: Long)
+
 data class ModelChoice(val id: String, val label: String, val cost: String)
 
 /** Small settings store backed by private SharedPreferences. */
@@ -99,6 +101,32 @@ class Prefs(context: Context) {
     var azureRegion: String
         get() = str("azure_region", "southeastasia")
         set(v) = put("azure_region", v.lowercase())
+
+    var elevenKey: String
+        get() = str("eleven_key")
+        set(v) = put("eleven_key", v)
+
+    /** Voices the user made from their own recordings. */
+    var myVoices: List<MyVoice>
+        get() = try {
+            val arr = org.json.JSONArray(str("my_voices", "[]"))
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                MyVoice(o.getString("id"), o.optString("name"), o.optLong("time"))
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        set(v) {
+            val arr = org.json.JSONArray()
+            v.forEach { arr.put(org.json.JSONObject().put("id", it.id).put("name", it.name).put("time", it.time)) }
+            sp.edit().putString("my_voices", arr.toString()).apply()
+        }
+
+    /** The user's own voice a character speaks with ("" = Azure / phone voice). */
+    fun customVoice(characterId: String): String = str("custom_voice_$characterId")
+
+    fun setCustomVoice(characterId: String, voiceId: String) = put("custom_voice_$characterId", voiceId)
 
     /** Which character is on screen. */
     var character: String

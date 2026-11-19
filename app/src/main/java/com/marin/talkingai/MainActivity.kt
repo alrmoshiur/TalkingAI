@@ -12,6 +12,7 @@ import com.marin.talkingai.ui.MarinViewModel
 import com.marin.talkingai.ui.MemoriesScreen
 import com.marin.talkingai.ui.Screen
 import com.marin.talkingai.ui.SettingsScreen
+import com.marin.talkingai.ui.VoicesScreen
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -21,13 +22,14 @@ class MainActivity : ComponentActivity() {
             MarinTheme {
                 val vm: MarinViewModel = viewModel()
                 BackHandler(enabled = vm.screen != Screen.HOME) {
-                    if (vm.screen == Screen.SETTINGS) vm.saveSettings()
+                    if (vm.screen == Screen.SETTINGS || vm.screen == Screen.VOICES) vm.saveSettings()
                     vm.screen = Screen.HOME
                 }
                 when (vm.screen) {
                     Screen.HOME -> HomeScreen(vm)
                     Screen.SETTINGS -> SettingsScreen(vm)
                     Screen.MEMORIES -> MemoriesScreen(vm)
+                    Screen.VOICES -> VoicesScreen(vm)
                 }
             }
         }

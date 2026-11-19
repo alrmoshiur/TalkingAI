@@ -24,7 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
-enum class Screen { HOME, SETTINGS, MEMORIES }
+enum class Screen { HOME, SETTINGS, MEMORIES, VOICES }
 
 /** What Marin is doing right now; drives her animation and the controls. */
 enum class Phase { IDLE, LISTENING, THINKING, SPEAKING }
@@ -165,6 +165,117 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     fun clearProblemReport() {
         com.marin.talkingai.data.CrashLog.clear(getApplication<Application>())
         problemReport = null
+    }
+
+    // ---------- the user's own voices (ElevenLabs) ----------
+
+    var elevenKey by mutableStateOf(prefs.elevenKey)
+    val myVoices = mutableStateListOf<com.marin.talkingai.data.MyVoice>().apply { addAll(prefs.myVoices) }
+    /** Status text while a voice is being made. */
+    var voiceWork by mutableStateOf("")
+        private set
+    var voiceBusy by mutableStateOf(false)
+        private set
+    var consentRecorded by mutableStateOf(false)
+        private set
+    var consentRecording by mutableStateOf(false)
+        private set
+    var consentLevel by mutableStateOf(0f)
+        private set
+    private val recorder = com.marin.talkingai.voice.AudioTools.Recorder().apply { onLevel = { consentLevel = it } }
+    private val consentFile get() = java.io.File(getApplication<Application>().cacheDir, "consent.wav")
+
+    /** Changes whenever a voice is assigned, so the screen refreshes. */
+    var voiceAssignTick by mutableStateOf(0)
+        private set
+
+    fun customVoiceFor(characterId: String) = prefs.customVoice(characterId)
+
+    fun toggleConsentRecording() {
+        if (consentRecording) {
+            recorder.stop()
+            return
+        }
+        if (!hasMicPermission()) {
+            voiceWork = "মাইক্রোফোনের অনুমতি দিন · Please allow the microphone"
+            return
+        }
+        stopSpeaking()
+        cancelListening()
+        consentRecording = true
+        viewModelScope.launch {
+            val ok = try { recorder.record(consentFile) } catch (e: Throwable) { false }
+            consentRecording = false
+            consentRecorded = ok
+            voiceWork = if (ok) "✓ সম্মতি রেকর্ড হয়েছে · Consent recorded" else "রেকর্ড হয়নি, আবার চেষ্টা করুন · Recording failed, try again"
+        }
+    }
+
+    fun createVoice(name: String, uri: android.net.Uri) {
+        if (voiceBusy) return
+        prefs.elevenKey = elevenKey.trim()
+        voice.eleven.key = prefs.elevenKey
+        if (!voice.eleven.ready) {
+            voiceWork = "আগে ElevenLabs API key দিন · Add your ElevenLabs API key first"
+            return
+        }
+        if (!consentRecorded || !consentFile.exists()) {
+            voiceWork = "আগে সম্মতির বাক্যটি নিজের কণ্ঠে রেকর্ড করুন · Record the consent sentence first"
+            return
+        }
+        voiceBusy = true
+        voiceWork = "ফাইল থেকে কণ্ঠ বের করা হচ্ছে… · Reading the voice from the file…"
+        viewModelScope.launch {
+            try {
+                val app = getApplication<Application>()
+                val sample = com.marin.talkingai.voice.AudioTools.extractAudio(app, uri, app.cacheDir)
+                    ?: throw com.marin.talkingai.voice.VoiceException("এই ফাইলে কোনো শব্দ পাওয়া যায়নি · No sound found in this file")
+                voiceWork = "ElevenLabs-এ কণ্ঠ তৈরি হচ্ছে… (১ মিনিট পর্যন্ত লাগতে পারে)"
+                val id = voice.eleven.createVoice(
+                    name.ifBlank { "My voice" },
+                    listOf(sample, consentFile to "audio/wav"),
+                    "Made in Marin AI from the owner's own recording, with a spoken consent sample.",
+                )
+                val v = com.marin.talkingai.data.MyVoice(id, name.ifBlank { "My voice" }, System.currentTimeMillis())
+                myVoices += v
+                prefs.myVoices = myVoices.toList()
+                consentRecorded = false
+                consentFile.delete()
+                sample.first.delete()
+                voiceWork = "✓ কণ্ঠ তৈরি হয়েছে! নিচে কোন চরিত্র এটা ব্যবহার করবে বেছে নিন · Voice created!"
+            } catch (e: com.marin.talkingai.voice.VoiceException) {
+                voiceWork = e.message ?: "Error"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                voiceWork = "সমস্যা হয়েছে · Problem: ${e.javaClass.simpleName}: ${e.message ?: ""}"
+            } finally {
+                voiceBusy = false
+            }
+        }
+    }
+
+    fun assignVoice(characterId: String, voiceId: String) {
+        prefs.setCustomVoice(characterId, voiceId)
+        voiceAssignTick++
+        applyVoiceSettings()
+        voiceWork = if (voiceId.isBlank()) "স্বাভাবিক কণ্ঠে ফিরে গেছে · Back to the normal voice" else "✓ সেট হয়েছে · Set"
+    }
+
+    fun testMyVoice(voiceId: String) {
+        prefs.elevenKey = elevenKey.trim()
+        voice.eleven.key = prefs.elevenKey
+        stoppedByUser = true
+        voice.speak("হাই! এখন আমি এই কণ্ঠে কথা বলছি। Hi, this is how I sound now!", "happy", voiceOverride = voiceId)
+    }
+
+    fun deleteVoice(v: com.marin.talkingai.data.MyVoice) {
+        myVoices.remove(v)
+        prefs.myVoices = myVoices.toList()
+        Characters.ALL.forEach { c -> if (prefs.customVoice(c.id) == v.id) prefs.setCustomVoice(c.id, "") }
+        voiceAssignTick++
+        applyVoiceSettings()
+        viewModelScope.launch { voice.eleven.deleteVoice(v.id) }
     }
 
     /** Switch to another character: her own conversation, voice and pictures. */
@@ -487,6 +598,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         prefs.setAzureEnglish(character.id, azureEnglishVoice)
         prefs.model = model
         prefs.dialogMic = useDialogMic
+        prefs.elevenKey = elevenKey
         applyVoiceSettings()
     }
 
@@ -523,6 +635,8 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         voice.azure.region = (if (fromState) azureRegion else prefs.azureRegion).trim().lowercase()
         voice.azure.banglaVoice = if (fromState) azureBanglaVoice else prefs.azureBangla(character.id, character.azureBangla)
         voice.azure.englishVoice = if (fromState) azureEnglishVoice else prefs.azureEnglish(character.id, character.azureEnglish)
+        voice.eleven.key = prefs.elevenKey
+        voice.customVoiceId = prefs.customVoice(character.id)
         // With an Azure key, both her voice and her hearing use Azure (works on every phone).
         voice.useAzure = voice.azure.key.isNotBlank()
         cloudEars.key = voice.azure.key
