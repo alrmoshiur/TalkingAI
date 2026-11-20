@@ -49,9 +49,9 @@ private const val LIP_MESH_Y = 12
 
 /** A touch brighter, warmer and more vivid than the original pictures. */
 private val LOOK = run {
-    val s = 1.10f
-    val c = 1.06f
-    val b = 12f
+    val s = 1.05f
+    val c = 1.05f
+    val b = 9f
     val lr = 0.2126f
     val lg = 0.7152f
     val lb = 0.0722f

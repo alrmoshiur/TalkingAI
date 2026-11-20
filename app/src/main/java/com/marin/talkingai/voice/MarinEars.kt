@@ -18,8 +18,18 @@ class MarinEars(private val context: Context) {
     var onResult: ((String) -> Unit)? = null
     /** Called when listening ends without a result; the String is a short reason. */
     var onNothing: ((String) -> Unit)? = null
+    /** You finished speaking; the words are being understood now. */
+    var onRecorded: (() -> Unit)? = null
 
     private var recognizer: SpeechRecognizer? = null
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    // Our own "you've finished talking" check (many phones wait far too long by themselves).
+    private var lastPartial = ""
+    private var lastPartialAt = 0L
+    private var lastLoudAt = 0L
+    private var quietDb = 100f
+    private var finishing = false
+    private var watch: Runnable? = null
 
     val available: Boolean get() = SpeechRecognizer.isRecognitionAvailable(context)
 
@@ -32,15 +42,50 @@ class MarinEars(private val context: Context) {
             return
         }
         recognizer = r
+        lastPartial = ""
+        lastPartialAt = 0L
+        lastLoudAt = android.os.SystemClock.elapsedRealtime()
+        quietDb = 100f
+        finishing = false
+        val w = object : Runnable {
+            override fun run() {
+                if (recognizer !== r) return
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (!finishing && lastPartial.isNotBlank() && now - lastLoudAt > 850 && now - lastPartialAt > 650) {
+                    finishing = true
+                    try { r.stopListening() } catch (_: Exception) {}
+                    onRecorded?.invoke()
+                    // Some phones never send the final result after that: use the last words heard.
+                    handler.postDelayed({
+                        if (recognizer === r) {
+                            val text = lastPartial
+                            release()
+                            onResult?.invoke(text)
+                        }
+                    }, 2500)
+                    return
+                }
+                handler.postDelayed(this, 120)
+            }
+        }
+        watch = w
+        handler.postDelayed(w, 400)
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {
                 if (recognizer !== r) return
+                quietDb = if (rmsdB < quietDb) rmsdB else quietDb + (rmsdB - quietDb) * 0.002f
+                if (rmsdB > quietDb + 4f) lastLoudAt = android.os.SystemClock.elapsedRealtime()
                 onLevel?.invoke(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
             }
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() {
+                if (recognizer === r && lastPartial.isNotBlank() && !finishing) {
+                    finishing = true
+                    onRecorded?.invoke()
+                }
+            }
             override fun onError(error: Int) {
                 if (recognizer !== r) return // a late callback from an old session
                 val reason = when (error) {
@@ -64,7 +109,13 @@ class MarinEars(private val context: Context) {
             override fun onPartialResults(partialResults: Bundle?) {
                 if (recognizer !== r) return
                 val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (text.isNotBlank()) onPartial?.invoke(text)
+                if (text.isNotBlank()) {
+                    if (text != lastPartial) {
+                        lastPartial = text
+                        lastPartialAt = android.os.SystemClock.elapsedRealtime()
+                    }
+                    onPartial?.invoke(text)
+                }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
@@ -75,9 +126,9 @@ class MarinEars(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             // Give the user time to pause and think without being cut off.
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 600L)
             if (Build.VERSION.SDK_INT >= 34) {
                 // Newer phones can tell Bangla and English apart by themselves.
                 putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
@@ -100,6 +151,7 @@ class MarinEars(private val context: Context) {
     }
 
     fun stop() {
+        watch?.let { handler.removeCallbacks(it) }
         val r = recognizer
         recognizer = null
         try {
@@ -109,6 +161,7 @@ class MarinEars(private val context: Context) {
     }
 
     private fun release() {
+        watch?.let { handler.removeCallbacks(it) }
         val r = recognizer
         recognizer = null
         try { r?.destroy() } catch (_: Exception) {}

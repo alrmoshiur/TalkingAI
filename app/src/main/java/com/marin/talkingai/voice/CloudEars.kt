@@ -38,6 +38,8 @@ class CloudEars {
     var onResult: ((String) -> Unit)? = null
     var onNothing: ((String) -> Unit)? = null
     var onProblem: ((String) -> Unit)? = null
+    /** You finished speaking; the words are being understood now. */
+    var onRecorded: (() -> Unit)? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ui = Handler(Looper.getMainLooper())
@@ -70,13 +72,13 @@ class CloudEars {
                 main { onNothing?.invoke("silence") }
                 return@launch
             }
-            main { onPartial?.invoke("…") }
+            main { onRecorded?.invoke() }
             try {
                 // Try the chosen language first; if it wasn't sure, also try the other one
                 // and keep whichever the recogniser is more confident about.
                 val other = if (language.startsWith("bn")) "en-US" else "bn-BD"
                 val first = transcribe(pcm, language)
-                val best = if (first == null || first.second < 0.6f) {
+                val best = if (first == null || first.second < 0.5f) {
                     val second = transcribe(pcm, other)
                     listOfNotNull(first, second).maxByOrNull { it.second }
                 } else first
@@ -134,6 +136,9 @@ class CloudEars {
         var speechFrames = 0
         var started = false
         var quiet = 0
+        var smooth = 0.0 // loudness smoothed over ~60 ms
+        var speechLevel = 0.0 // how loud *your* voice is in this recording
+        var spokenFrames = 0
         if (preroll != null && preroll.isNotEmpty()) {
             // Continue an utterance that already began.
             val m = minOf(preroll.size, out.size)
@@ -151,6 +156,7 @@ class CloudEars {
                 i += 320
             }
             floor = quietest.coerceIn(20.0, 600.0)
+            speechLevel = peak * 0.5
             frames = 20
         }
         try {
@@ -162,10 +168,12 @@ class CloudEars {
                 for (i in 0 until n) sum += frame[i].toDouble() * frame[i]
                 val rms = sqrt(sum / n)
                 frames++
-                // Background noise = the quietest moments of the first 400 ms
-                // (robust even if the user starts talking straight away).
+                // Background noise: the quietest moments of the first 400 ms, then kept
+                // up to date (falls fast, rises slowly) so a fan or TV doesn't fool it.
                 if (frames <= 20) floor = minOf(floor, max(rms, 18.0))
+                else floor = if (rms < floor) floor * 0.85 + rms * 0.15 else minOf(floor * 1.003 + 0.2, floor * 0.995 + rms * 0.005 + 0.2)
                 if (rms > peak) peak = rms
+                smooth = if (frames == 1) rms else smooth * 0.65 + rms * 0.35
                 val threshold = max(floor * 2.0, 120.0)
                 val level = (rms / 4000.0).toFloat().coerceIn(0f, 1f)
                 if (frames % 2 == 0) ui.post { onLevel?.invoke(level) }
@@ -185,10 +193,17 @@ class CloudEars {
                     }
                     if (!started && frames > NO_SPEECH_FRAMES) break
                 } else {
-                    // Done when it's been quiet (relative to how loud the speech was) for a moment.
-                    val quietLevel = max(threshold * 0.8, peak * 0.12)
-                    quiet = if (rms < quietLevel) quiet + 1 else 0
-                    if (quiet >= END_SILENCE_FRAMES) break
+                    // Done as soon as your voice has stopped for a moment. "Quiet" is judged
+                    // against how loud *you* were (your voice is much louder than the room),
+                    // and a single click or distant sound doesn't restart the wait.
+                    if (smooth > threshold) {
+                        speechLevel = if (speechLevel == 0.0) smooth else speechLevel * 0.92 + smooth * 0.08
+                        spokenFrames++
+                    }
+                    val quietLevel = max(floor * 1.8, speechLevel * 0.24)
+                    quiet = if (smooth < quietLevel) quiet + 1 else max(0, quiet - 4)
+                    val needed = if (spokenFrames < 25) END_SILENCE_FRAMES + 10 else END_SILENCE_FRAMES
+                    if (quiet >= needed) break
                 }
                 if (finishNow || len >= out.size || !currentActive()) break
             }
@@ -267,8 +282,8 @@ class CloudEars {
 
     companion object {
         const val SAMPLE_RATE = 16000
-        private const val MAX_SECONDS = 25
+        private const val MAX_SECONDS = 20
         private const val NO_SPEECH_FRAMES = 400 // 8 s with nobody speaking
-        private const val END_SILENCE_FRAMES = 45 // 0.9 s pause = done talking
+        private const val END_SILENCE_FRAMES = 38 // ~0.75 s pause = done talking
     }
 }

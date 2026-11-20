@@ -86,6 +86,8 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     /** The app is on screen (not in the background). */
     private var appVisible = true
     private var listenErrors = 0
+    /** Your words are being turned into text (she looks thoughtful meanwhile). */
+    private var transcribing = false
     private val barge = com.marin.talkingai.voice.BargeIn()
     var showSubtitles by mutableStateOf(prefs.showSubtitles)
     var pitch by mutableStateOf(prefs.pitch)
@@ -134,14 +136,29 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
 
         val onLevel: (Float) -> Unit = { micLevel = it }
         val onPartial: (String) -> Unit = { heardText = it }
+        val onRecorded: () -> Unit = {
+            if (phase == Phase.LISTENING) {
+                transcribing = true
+                micLevel = 0f
+                phase = Phase.THINKING
+            }
+        }
         val onResult: (String) -> Unit = { text ->
             micLevel = 0f
             listenErrors = 0
+            if (transcribing) {
+                transcribing = false
+                if (phase == Phase.THINKING) phase = Phase.IDLE
+            }
             heardText = text
             send(text)
         }
         val onNothing: (String) -> Unit = { reason ->
             micLevel = 0f
+            if (transcribing) {
+                transcribing = false
+                if (phase == Phase.THINKING) phase = Phase.IDLE
+            }
             if (phase == Phase.LISTENING) phase = Phase.IDLE
             heardText = ""
             val quietRetry = handsFreeOn && when (reason) {
@@ -172,12 +189,18 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         ears.onPartial = onPartial
         ears.onResult = onResult
         ears.onNothing = onNothing
+        ears.onRecorded = onRecorded
+        cloudEars.onRecorded = onRecorded
         cloudEars.onLevel = onLevel
         cloudEars.onPartial = { heardText = "বুঝছি…" }
         cloudEars.onResult = onResult
         cloudEars.onNothing = onNothing
         cloudEars.onProblem = { msg ->
             micLevel = 0f
+            if (transcribing) {
+                transcribing = false
+                if (phase == Phase.THINKING) phase = Phase.IDLE
+            }
             if (phase == Phase.LISTENING) phase = Phase.IDLE
             heardText = ""
             showNotice(msg, 9000)
@@ -813,6 +836,10 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         ears.stop()
         cloudEars.stop()
         micLevel = 0f
+        if (transcribing) {
+            transcribing = false
+            if (phase == Phase.THINKING) phase = Phase.IDLE
+        }
         if (phase == Phase.LISTENING) phase = Phase.IDLE
     }
 

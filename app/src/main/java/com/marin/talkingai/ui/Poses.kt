@@ -131,7 +131,7 @@ internal class PoseBank(private val context: Context, poses: List<PoseSpec>) {
     }
 
     companion object {
-        private const val MAX_LOADED = 6
+        private const val MAX_LOADED = 4
         const val MESH_X = 12
         const val MESH_Y = 20
     }
@@ -181,7 +181,7 @@ internal class PoseDirector(private val character: Character) {
         // 1. When she first appears: she turns around towards you.
         if (!introDone) {
             val seq = character.introPoses
-            seq.forEach { bank.request(it) }
+            seq.getOrNull(introStep + 1)?.let { bank.request(it) }
             val hold = INTRO_HOLD.getOrElse(introStep) { 1f }
             if (phase == Phase.LISTENING || phase == Phase.THINKING) {
                 introDone = true
@@ -206,7 +206,7 @@ internal class PoseDirector(private val character: Character) {
         }
         if (greetStep >= 0) {
             val seq = character.greetPoses
-            seq.forEach { bank.request(it) }
+            seq.getOrNull(greetStep + 1)?.let { bank.request(it) }
             if (phase != Phase.SPEAKING) {
                 greetStep = -1
             } else if (t - since > 1.1f && fade >= 1f) {
@@ -226,7 +226,8 @@ internal class PoseDirector(private val character: Character) {
         }
 
         val list = choices(phase, mood, bank)
-        list.forEach { bank.request(it) } // warm up the pictures we may need soon
+        // Warm up only the next picture (big pictures: only a few fit in memory).
+        bank.request(list[(index + 1) % list.size])
 
         val changed = mood != lastMood || phase != lastPhase
         if (changed) {

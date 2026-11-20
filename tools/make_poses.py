@@ -15,7 +15,28 @@ out, ktfile, prev = sys.argv[1], sys.argv[2], sys.argv[3]
 prev = None if prev == "-" else prev
 paths = dict(a.split("=", 1) for a in sys.argv[4:])
 K = 1.5  # upscale factor (Marin's sheets: chosen so every face has the same size)
-E_STD = 210.0  # Marin's eye distance after scaling, in pixels
+E_STD = 340.0  # Marin's eye distance after scaling, in pixels
+SHINO_K = 2.3  # Shinobu's scale
+# Optional AI upscaling (Real-ESRGAN anime): set SR=1 and ESRGAN_WEIGHTS=<.pth>; results are cached in SR_CACHE.
+import os
+USE_SR = os.environ.get("SR") == "1"
+SR_CACHE = os.environ.get("SR_CACHE", "/tmp/sr_cache")
+
+def odd(v):
+    v = max(1, int(round(v)))
+    return v if v % 2 else v + 1
+
+def upscale4(img, key):
+    """4x anime super-resolution (cached)."""
+    os.makedirs(SR_CACHE, exist_ok=True)
+    f = os.path.join(SR_CACHE, key + ".png")
+    if os.path.exists(f):
+        return Image.open(f).convert("RGB")
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import esrgan
+    big = Image.fromarray(esrgan.upscale(np.array(img.convert("RGB"))))
+    big.save(f)
+    return big
 LASH = (58, 30, 30)
 
 # Panel boxes (x0, y0, x1, y1) inside each sheet.
@@ -38,7 +59,7 @@ SHEETS = {
 # Eye distance of a front-facing face on each sheet (1x) → the sheet's scale.
 SHEET_EYES = {"m1": 125, "m2": 135, "m3": 127, "m4": 133, "m5": 124}
 # Shinobu keeps 1.5x; her "unit" (eye distance after scaling) per sheet.
-SHINO_UNIT = {"shinoA": 185 * 1.5, "shinoB": 185 * 1.5, "shinoC": 165 * 1.5, "shinoD": 165 * 1.5}
+SHINO_UNIT = {"shinoA": 185, "shinoB": 185, "shinoC": 165, "shinoD": 165}  # × SHINO_K
 # Arrows (white) and motion lines (dark) drawn on the sheets, removed before use.
 FIX = {
     "m1_2": [(355, 360, 444, 400, "white")],
@@ -178,14 +199,18 @@ for char, poses in CHARACTERS.items():
             mk[sub] = hit.astype(np.uint8) * 255
         mk = cv2.dilate(mk, np.ones((5, 5), np.uint8))
         im = Image.fromarray(cv2.inpaint(a0, mk, 7, cv2.INPAINT_TELEA) if mk.any() else a0)
-    K = E_STD / SHEET_EYES[p["sheet"]] if p["sheet"] in SHEET_EYES else 1.5
+    K = E_STD / SHEET_EYES[p["sheet"]] if p["sheet"] in SHEET_EYES else SHINO_K
+    R = K / 1.6  # pixel sizes below were tuned at ~1.6x
     W, H = int(im.width * K), int(im.height * K)
-    im = im.resize((W, H), Image.LANCZOS).filter(ImageFilter.UnsharpMask(radius=1.2, percent=60, threshold=2))
+    if USE_SR:
+        im = upscale4(im, f"{char}_{name}").resize((W, H), Image.LANCZOS)
+    else:
+        im = im.resize((W, H), Image.LANCZOS).filter(ImageFilter.UnsharpMask(radius=1.2, percent=60, threshold=2))
     arr = np.array(im)
-    im.save(f"{out}/pose_{char}_{name}.jpg", quality=88, optimize=True)
+    im.save(f"{out}/pose_{char}_{name}.jpg", quality=90, optimize=True)
     entry = dict(name=name, char=char, w=W, h=H)
     sc = lambda v: v * K
-    entry["unit"] = E_STD if p["sheet"] in SHEET_EYES else SHINO_UNIT[p["sheet"]]
+    entry["unit"] = E_STD if p["sheet"] in SHEET_EYES else SHINO_UNIT[p["sheet"]] * SHINO_K
     entry["talk"] = p.get("talk", True)
     entry["open"] = p.get("open", (0.16, 1.0))
     # Where the hair is, on a coarse grid, so the app can let only the hair sway.
@@ -215,21 +240,21 @@ for char, poses in CHARACTERS.items():
             grow = 1.35 if char == "shinobu" else 1.0
             ImageDraw.Draw(region).polygon(ellipse_pts(sc(cx), sc(cy), sc(rx) * 1.05 * grow, sc(ry) * 1.1 * grow), fill=255)
         m = (eyeish & (np.array(region) > 0)).astype(np.uint8) * 255
-        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)))
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (odd(13 * R), odd(13 * R))))
         cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         filled = np.zeros_like(m)
-        cv2.drawContours(filled, [c for c in cnts if cv2.contourArea(c) > 900], -1, 255, -1)
-        filled = cv2.dilate(filled, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+        cv2.drawContours(filled, [c for c in cnts if cv2.contourArea(c) > 900 * R * R], -1, 255, -1)
+        filled = cv2.dilate(filled, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (odd(7 * R), odd(7 * R))))
         filled = np.minimum(filled, np.array(region))
         if True:  # fill with her own skin colour (clean, no grey smudge)
-            ring = cv2.dilate(filled, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (41, 41)))
-            res = cv2.GaussianBlur(skin_fill(arr, filled, ring), (0, 0), 3)
+            ring = cv2.dilate(filled, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (odd(41 * R), odd(41 * R))))
+            res = cv2.GaussianBlur(skin_fill(arr, filled, ring), (0, 0), 3 * R)
         else:
             res = cv2.inpaint(cv2.cvtColor(arr, cv2.COLOR_RGB2BGR), filled, 13, cv2.INPAINT_TELEA)
             res = cv2.GaussianBlur(cv2.cvtColor(res, cv2.COLOR_BGR2RGB), (0, 0), 5)
         skin = np.where(filled[..., None] > 0, res, arr).astype(np.uint8)
         layer = Image.fromarray(skin).convert("RGBA")
-        layer.putalpha(Image.fromarray(filled).filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(2.5)))
+        layer.putalpha(Image.fromarray(filled).filter(ImageFilter.MaxFilter(odd(5 * R))).filter(ImageFilter.GaussianBlur(2.5 * R)))
         SS = 4
         lines = Image.new("RGBA", (W * SS, H * SS), (0, 0, 0, 0))
         d = ImageDraw.Draw(lines)
@@ -268,7 +293,7 @@ for char, poses in CHARACTERS.items():
             mcx, mcy, mw = x0 + mid, y0 + my, (lx1 - lx0)
         else:
             mcx, mcy, mw = sc(cx), sc(cy), sc(rx) * 2
-        mw = min(mw, 140.0)
+        mw = min(mw, 140.0 * R)
         entry["mouth"] = (mcx, mcy, rot, mode, 0.0)
         entry["mouthW"] = mw
         # --- lips sprite for the mesh mouth: lip line + lower lip + a bit of chin ---
@@ -282,31 +307,37 @@ for char, poses in CHARACTERS.items():
         mask = mask.filter(ImageFilter.GaussianBlur(max(2, LW * 0.05)))
         lips.putalpha(mask)
         lips.save(f"{out}/pose_{char}_{name}_lips.png", optimize=True)
-        # lip line: darkest pixel per column near the measured line
+        # lip line: follow the dark drawn line from the middle of the mouth outwards,
+        # column by column, so curved corners are tracked exactly.
         N = 28
-        g = np.array(im.convert("L")).astype(float)
-        ys = []
-        for i in range(N + 1):
-            x = int(lx0 + (lx1 - lx0) * i / N)
-            x = min(max(x, 0), W - 1)
-            ya, yb = int(mcy - 14), int(mcy + 14)
-            col = g[ya:yb, max(0, x - 2):x + 3].mean(axis=1)
-            yy = ya + int(np.argmin(col))
-            # far outside the smile there is no dark line: keep a smooth curve
-            if col.min() > 140:
-                yy = None
-            ys.append(yy)
-        known = [(i, y) for i, y in enumerate(ys) if y is not None]
-        # where the drawn smile really starts and ends (0..1 across the sprite)
-        if known:
-            entry["smile"] = (max(0.0, (known[0][0] - 0.5) / N), min(1.0, (known[-1][0] + 0.5) / N))
-        else:
-            entry["smile"] = (0.2, 0.8)
-        if len(known) < 3:
-            ys = [mcy] * (N + 1)
-        else:
-            ki = np.array([k for k, _ in known]); kv = np.array([v for _, v in known], dtype=float)
-            ys = list(np.interp(np.arange(N + 1), ki, kv))
+        g = cv2.GaussianBlur(np.array(im.convert("L")).astype(np.float32), (0, 0), 0.8)
+        def colv(x, y):
+            x = min(max(x, 1), W - 2); y = min(max(y, 0), H - 1)
+            return float(g[y, x - 1:x + 2].mean())
+        cx = int(round(mcx))
+        win = int(14 * R)
+        seed = min(range(int(mcy) - win, int(mcy) + win + 1), key=lambda yy: colv(cx, yy))
+        track = {cx: seed}
+        step = max(2, int(round(2.2 * R)))
+        for d in (1, -1):
+            y, x, miss = seed, cx, 0
+            while lx0 <= x + d <= lx1:
+                x += d
+                best = min(range(y - step, y + step + 1), key=lambda yy: colv(x, yy))
+                if colv(x, best) > 140:
+                    miss += 1
+                    if miss > 2 * R:
+                        break
+                    continue
+                miss = 0
+                y = best
+                track[x] = y
+        tx = sorted(track)
+        ty = [track[x] for x in tx]
+        def line_at(x):
+            return float(np.interp(x, tx, ty))
+        ys = [line_at(lx0 + (lx1 - lx0) * i / N) for i in range(N + 1)]
+        entry["smile"] = (max(0.0, (tx[0] - lx0) / max(1, lx1 - lx0)), min(1.0, (tx[-1] - lx0) / max(1, lx1 - lx0)))
         ys = list(np.convolve(np.pad(ys, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid"))
         entry["lips"] = (lx0, ly0, LW, LH)
         entry["lineY"] = ys
@@ -316,13 +347,13 @@ for char, poses in CHARACTERS.items():
         mm = Image.new("L", (W, H), 0); ImageDraw.Draw(mm).polygon(pts, fill=255)
         if char == "shinobu":
             mma = np.array(mm)
-            ring = cv2.dilate(mma, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31)))
-            res = cv2.GaussianBlur(skin_fill(arr, mma, ring), (0, 0), 2)
+            ring = cv2.dilate(mma, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (odd(31 * R), odd(31 * R))))
+            res = cv2.GaussianBlur(skin_fill(arr, mma, ring), (0, 0), 2 * R)
         else:
-            res = cv2.inpaint(cv2.cvtColor(arr, cv2.COLOR_RGB2BGR), np.array(mm), 11, cv2.INPAINT_TELEA)
-            res = cv2.GaussianBlur(cv2.cvtColor(res, cv2.COLOR_BGR2RGB), (0, 0), 2)
+            res = cv2.inpaint(cv2.cvtColor(arr, cv2.COLOR_RGB2BGR), np.array(mm), int(11 * R), cv2.INPAINT_TELEA)
+            res = cv2.GaussianBlur(cv2.cvtColor(res, cv2.COLOR_BGR2RGB), (0, 0), 2 * R)
         clean = Image.fromarray(res).convert("RGBA")
-        clean.putalpha(mm.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(3)))
+        clean.putalpha(mm.filter(ImageFilter.MaxFilter(odd(7 * R))).filter(ImageFilter.GaussianBlur(3 * R)))
         bx = crop_box(clean)
         clean.crop(bx).save(f"{out}/pose_{char}_{name}_clean.png", optimize=True)
         entry["clean"] = bx[:2]
@@ -330,7 +361,7 @@ for char, poses in CHARACTERS.items():
         if mode == "squash":
             cut = im.convert("RGBA")
             mm2 = Image.new("L", (W, H), 0); ImageDraw.Draw(mm2).polygon(ellipse_pts(sc(cx), sc(cy), sc(rx), sc(ry) * 1.1, rot), fill=255)
-            cut.putalpha(mm2.filter(ImageFilter.GaussianBlur(2)))
+            cut.putalpha(mm2.filter(ImageFilter.GaussianBlur(2 * R)))
             bx2 = crop_box(cut)
             cut.crop(bx2).save(f"{out}/pose_{char}_{name}_mouth.png", optimize=True)
             entry["cut"] = bx2[:2]
