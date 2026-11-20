@@ -314,19 +314,23 @@ for char, poses in CHARACTERS.items():
         def colv(x, y):
             x = min(max(x, 1), W - 2); y = min(max(y, 0), H - 1)
             return float(g[y, x - 1:x + 2].mean())
-        cx = int(round(mcx))
+        # seed: the darkest bit of line near the measured mouth (the middle of a smile
+        # is often light pink, so look a little to both sides too)
         win = int(14 * R)
-        seed = min(range(int(mcy) - win, int(mcy) + win + 1), key=lambda yy: colv(cx, yy))
+        cands = [(colv(x, y), x, y) for x in range(int(mcx - mw * 0.3), int(mcx + mw * 0.3) + 1, 2)
+                 for y in range(int(mcy) - win, int(mcy) + win + 1)]
+        _, cx, seed = min(cands)
         track = {cx: seed}
         step = max(2, int(round(2.2 * R)))
+        gap = max(4, int(mw * 0.35))  # may cross a light gap this wide (pink middle of the lips)
         for d in (1, -1):
             y, x, miss = seed, cx, 0
             while lx0 <= x + d <= lx1:
                 x += d
                 best = min(range(y - step, y + step + 1), key=lambda yy: colv(x, yy))
-                if colv(x, best) > 140:
+                if colv(x, best) > 150:
                     miss += 1
-                    if miss > 2 * R:
+                    if miss > gap:
                         break
                     continue
                 miss = 0

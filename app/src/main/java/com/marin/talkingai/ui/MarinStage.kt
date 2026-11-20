@@ -42,7 +42,7 @@ private const val FACE_FRAC = 0.31f
 /** Her eyes sit this far down the screen. */
 private const val FACE_Y = 0.34f
 /** Mouth opening while talking, in face units (same in every pose). */
-private const val MOUTH_OPEN_MAX = 0.15f
+private const val MOUTH_OPEN_MAX = 0.13f
 private const val MOUTH_OPEN_REST = 0.03f
 private const val LIP_MESH_X = 24
 private const val LIP_MESH_Y = 12
