@@ -45,6 +45,15 @@ class MarinVoice(context: Context) {
     private val useServer: Boolean
         get() = allowServer && server.ready && serverVoice.isNotBlank() && System.currentTimeMillis() > serverRestUntil
     @Volatile private var serverWarned = false
+    /** Cartesia Sonic voice (needs the user's Cartesia key), and the voice id the current character uses. */
+    val cartesia = Cartesia()
+    var cartesiaVoice = ""
+    /** False = never use Cartesia (another voice source was chosen). */
+    @Volatile var allowCartesia = true
+    @Volatile private var cartesiaRestUntil = 0L
+    @Volatile private var cartesiaWarned = false
+    private val useCartesia: Boolean
+        get() = allowCartesia && cartesia.ready && cartesiaVoice.isNotBlank() && System.currentTimeMillis() > cartesiaRestUntil
     /** The user's own (cloned) voice for the current character, or "". */
     var customVoiceId = ""
     private val useCustom: Boolean get() = customVoiceId.isNotBlank() && eleven.ready
@@ -129,8 +138,8 @@ class MarinVoice(context: Context) {
             val all = StringBuffer()
             val unspoken = StringBuffer()
             try {
-                val cloud = useAzure || useServer ||
-                    (activeVoiceId.isNotBlank() && !activeVoiceId.startsWith(LOCAL) && (eleven.ready || server.ready))
+                val cloud = useAzure || useServer || useCartesia ||
+                    (activeVoiceId.isNotBlank() && !activeVoiceId.startsWith(LOCAL) && (eleven.ready || server.ready || cartesia.ready))
                 val phoneOk = if (cloud) phone.isReady else phone.awaitReady()
                 if (!cloud && !phoneOk) {
                     withContext(Dispatchers.Main) {
@@ -242,7 +251,13 @@ class MarinVoice(context: Context) {
         if (activeVoiceId.startsWith(SERVER) && server.ready) {
             if (serverSpeak(text, activeVoiceId.removePrefix(SERVER), out)) return true
         }
-        if (activeVoiceId.isNotBlank() && !activeVoiceId.startsWith(LOCAL) && !activeVoiceId.startsWith(SERVER) && eleven.ready) {
+        // A voice cloned on Cartesia.
+        if (activeVoiceId.startsWith(CARTESIA) && cartesia.ready) {
+            if (cartesiaSpeak(text, activeVoiceId.removePrefix(CARTESIA), bangla, mood, out)) return true
+        }
+        if (activeVoiceId.isNotBlank() && !activeVoiceId.startsWith(LOCAL) && !activeVoiceId.startsWith(SERVER) &&
+            !activeVoiceId.startsWith(CARTESIA) && eleven.ready
+        ) {
             try {
                 if (eleven.synth(activeVoiceId, text, bangla, mood, out)) return true
             } catch (e: VoiceException) {
@@ -251,6 +266,8 @@ class MarinVoice(context: Context) {
                 withContext(Dispatchers.Main) { onVoiceError?.invoke("ElevenLabs unreachable — using the normal voice") }
             }
         }
+        // The character's Cartesia voice (best quality when a key is set).
+        if (useCartesia && cartesiaSpeak(text, cartesiaVoice, bangla, mood, out)) return true
         // The character's voice on the user's Gemini voice server.
         if (useServer && serverSpeak(text, serverVoice, out)) return true
         if (useAzure) {
@@ -286,10 +303,32 @@ class MarinVoice(context: Context) {
         }
     }
 
+    private suspend fun cartesiaSpeak(text: String, voiceId: String, bangla: Boolean, mood: String, out: File): Boolean {
+        if (System.currentTimeMillis() < cartesiaRestUntil) return false
+        return try {
+            cartesia.tts(text, voiceId, bangla, mood, azure.rate, out)
+        } catch (e: QuotaException) {
+            cartesiaRestUntil = System.currentTimeMillis() + 10 * 60_000L
+            withContext(Dispatchers.Main) {
+                onVoiceError?.invoke("${e.message} — ১০ মিনিট অন্য কণ্ঠে কথা বলছি · using another voice for 10 minutes")
+            }
+            false
+        } catch (e: Exception) {
+            if (!cartesiaWarned) {
+                cartesiaWarned = true
+                val msg = (e as? VoiceException)?.message ?: "Cartesia unreachable"
+                withContext(Dispatchers.Main) { onVoiceError?.invoke("$msg — using the other voice") }
+            }
+            false
+        }
+    }
+
     /** Lets a voice-server error be shown again (after settings change). */
     fun resetWarnings() {
         serverWarned = false
         serverRestUntil = 0L
+        cartesiaWarned = false
+        cartesiaRestUntil = 0L
     }
 
     /** Normal voice (Azure or phone) with an exact pitch factor, optionally a specific voice. */
@@ -475,6 +514,7 @@ class MarinVoice(context: Context) {
         val raw = listOf(
             "v4", engineName(), if (bangla) azure.banglaVoice else azure.englishVoice,
             if (useServer) server.baseUrl + serverVoice + serverStyle else "",
+            if (useCartesia) "cartesia:$cartesiaVoice" else "",
             phone.banglaVoiceName, phone.englishVoiceName, azure.pitch, azure.rate, phone.pitch, phone.rate,
             activeVoiceId, matchStrength, mood, text,
         ).joinToString("|")
@@ -594,6 +634,8 @@ class MarinVoice(context: Context) {
         const val LOCAL = "local:"
         /** Ids of voices cloned on the user's voice server start with this. */
         const val SERVER = "srv:"
+        /** Ids of voices cloned on Cartesia start with this. */
+        const val CARTESIA = "cart:"
         private const val CALIB_BN = "আজ আকাশটা খুব সুন্দর, চলো একটু গল্প করি আর মন খুলে হাসি। তুমি কেমন আছ?"
         private const val CALIB_EN = "Hello there! Today is a lovely day, and I would really love to chat with you for a while."
 

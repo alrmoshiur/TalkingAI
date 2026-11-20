@@ -131,7 +131,8 @@ fun SettingsScreen(vm: MarinViewModel) {
             }
 
             Section("🔊 কণ্ঠের উৎস · Voice source") {
-                RadioRow("Auto — সবচেয়ে ভালোটা (সার্ভার → Azure → ফোন)", vm.voiceSource == "auto") { vm.voiceSource = "auto" }
+                RadioRow("Auto — সবচেয়ে ভালোটা (Cartesia → সার্ভার → Azure → ফোন)", vm.voiceSource == "auto") { vm.voiceSource = "auto" }
+                RadioRow("Cartesia AI — সবচেয়ে বাস্তব কণ্ঠ · Most natural", vm.voiceSource == "cartesia") { vm.voiceSource = "cartesia" }
                 RadioRow("ফোনের কণ্ঠ — ফ্রি ও আনলিমিটেড (ইন্টারনেট ছাড়াও) · Phone voice, unlimited", vm.voiceSource == "phone") { vm.voiceSource = "phone" }
                 RadioRow("আমার Gemini ভয়েস সার্ভার · My voice server", vm.voiceSource == "server") { vm.voiceSource = "server" }
                 RadioRow("Azure", vm.voiceSource == "azure") { vm.voiceSource = "azure" }
@@ -182,6 +183,57 @@ fun SettingsScreen(vm: MarinViewModel) {
                     vm.saveSettings()
                     vm.testVoice(true)
                 }) { Text("শুনে দেখুন · Test voice") }
+            }
+
+            Section("✨ Cartesia AI — খুব স্বাভাবিক কণ্ঠ") {
+                Hint("Cartesia-র Sonic কণ্ঠ বাংলা ও ইংরেজি দুটোই খুব স্বাভাবিকভাবে বলে, মুড অনুযায়ী আবেগ (খুশি, লজ্জা, অবাক…) দেয়, আর খুব দ্রুত। play.cartesia.ai → API Keys থেকে key (sk_car_…) নিন। ফ্রি প্ল্যানে মাসে কিছু ক্রেডিট থাকে (১ অক্ষর ≈ ১ ক্রেডিট); শেষ হলে অ্যাপ নিজে থেকেই অন্য কণ্ঠে চলে যাবে।\nGet a key at play.cartesia.ai. When credits run out, the app falls back to another voice automatically.")
+                SecretField(vm.cartesiaKey, { vm.cartesiaKey = it }, "sk_car_…")
+                OutlinedButton(onClick = {
+                    clipboard.getText()?.text?.let { vm.cartesiaKey = it.replace(Regex("\\s+"), "") }
+                }) { Text("Paste / পেস্ট") }
+                Text("${vm.character.nameBn}-এর কণ্ঠ · Voice for ${vm.character.name}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { vm.loadCartesiaVoices(true) }, enabled = vm.cartesiaStatus != "") { Text("বাংলা কণ্ঠ") }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = { vm.loadCartesiaVoices(false) }, enabled = vm.cartesiaStatus != "") { Text("English voices") }
+                }
+                if (vm.cartesiaVoices.isNotEmpty()) {
+                    var pickerOpen by remember { mutableStateOf(false) }
+                    OutlinedButton(onClick = { pickerOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(vm.cartesiaVoiceName.ifBlank { "কণ্ঠ বেছে নিন · Choose a voice" }, maxLines = 1)
+                    }
+                    DropdownMenu(expanded = pickerOpen, onDismissRequest = { pickerOpen = false }) {
+                        vm.cartesiaVoices.forEach { v ->
+                            val tag = when (v.gender) { "feminine" -> "♀ "; "masculine" -> "♂ "; else -> "" }
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(tag + v.name, fontWeight = FontWeight.SemiBold)
+                                        if (v.description.isNotBlank()) Text(v.description, fontSize = 12.sp, color = SoftText.copy(alpha = 0.7f))
+                                    }
+                                },
+                                onClick = { vm.chooseCartesiaVoice(v); pickerOpen = false },
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = vm.cartesiaVoice,
+                    onValueChange = { vm.cartesiaVoice = it.trim(); vm.cartesiaVoiceName = "" },
+                    label = { Text("Voice ID (অথবা নিজে পেস্ট করুন)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(onClick = { vm.testCartesia() }, enabled = vm.cartesiaStatus != "") {
+                    Text(if (vm.cartesiaStatus == "") "অপেক্ষা করুন… · Working…" else "Test Cartesia voice")
+                }
+                when (val r = vm.cartesiaStatus) {
+                    null, "" -> {}
+                    "ok" -> Text("✓ Cartesia কাজ করছে! · Cartesia works!", color = Color(0xFF8BE39A), fontWeight = FontWeight.Bold)
+                    else -> Text(r, color = Color(0xFFFFA4A4), fontSize = 13.sp, lineHeight = 18.sp)
+                }
+                Hint("নিজের কণ্ঠ Cartesia-তে ক্লোন করতে: 🎙️ নিজের কণ্ঠ → 'Cartesia-তে ক্লোন করুন'।")
+                TextButton(onClick = { open("https://play.cartesia.ai/keys") }) { Text("Get a Cartesia API key →") }
             }
 
             Section("🎧 আপনার Gemini ভয়েস সার্ভার · Your voice server") {

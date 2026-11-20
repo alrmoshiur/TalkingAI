@@ -123,6 +123,13 @@ fun VoicesScreen(vm: MarinViewModel) {
                 ) {
                     Text(if (vm.voiceBusy) "তৈরি হচ্ছে… · Working…" else "ফ্রি কণ্ঠ তৈরি করুন · Create free voice", fontWeight = FontWeight.Bold)
                 }
+                if (vm.cartesiaKey.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = { vm.cloneOnCartesia(name, fileUri.takeIf { !vm.sampleRecorded }) },
+                        enabled = (fileUri != null || vm.sampleRecorded) && agreed && !vm.voiceBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("✨ Cartesia-তে ক্লোন করুন (হুবহু কাছাকাছি) · Clone on Cartesia") }
+                }
                 if (vm.voiceServerUrl.isNotBlank()) {
                     OutlinedButton(
                         onClick = { vm.cloneOnServer(name, fileUri.takeIf { !vm.sampleRecorded }) },

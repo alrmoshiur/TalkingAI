@@ -123,7 +123,7 @@ class Prefs(context: Context) {
             sp.edit().putString("my_voices", arr.toString()).apply()
         }
 
-    /** Where her voice comes from: "auto" (best available), "phone" (unlimited), "azure" or "server". */
+    /** Where her voice comes from: "auto" (best available), "phone" (unlimited), "azure", "server" or "cartesia". */
     var voiceSource: String
         get() = str("voice_source", "auto")
         set(v) = put("voice_source", v)
@@ -136,6 +136,21 @@ class Prefs(context: Context) {
     fun serverVoice(characterId: String, default: String): String = str("server_voice_$characterId", default)
 
     fun setServerVoice(characterId: String, v: String) = put("server_voice_$characterId", v)
+
+    /** Cartesia API key (sk_car_…). */
+    var cartesiaKey: String
+        get() = str("cartesia_key")
+        set(v) = put("cartesia_key", v.replace(Regex("\\s+"), "").trim('"', '\''))
+
+    /** Cartesia voice id a character speaks with ("" = not chosen yet). */
+    fun cartesiaVoice(characterId: String): String = str("cartesia_voice_$characterId")
+
+    fun setCartesiaVoice(characterId: String, v: String) = put("cartesia_voice_$characterId", v)
+
+    /** Display name of the chosen Cartesia voice. */
+    fun cartesiaVoiceName(characterId: String): String = str("cartesia_voice_name_$characterId")
+
+    fun setCartesiaVoiceName(characterId: String, v: String) = put("cartesia_voice_name_$characterId", v)
 
     var matchStrength: Float
         get() = sp.getFloat("match_strength", 0.85f)

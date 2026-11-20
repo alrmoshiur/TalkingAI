@@ -213,6 +213,123 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ----- Cartesia (Sonic voices + instant cloning) -----
+
+    var cartesiaKey by mutableStateOf(prefs.cartesiaKey)
+    var cartesiaVoice by mutableStateOf(prefs.cartesiaVoice(character.id))
+    var cartesiaVoiceName by mutableStateOf(prefs.cartesiaVoiceName(character.id))
+    /** Voices loaded from Cartesia for the picker. */
+    val cartesiaVoices = mutableStateListOf<com.marin.talkingai.voice.CartesiaVoice>()
+    /** null = idle, "" = working, "ok", or the problem. */
+    var cartesiaStatus by mutableStateOf<String?>(null)
+        private set
+
+    /** Loads Bangla (or English) voices from Cartesia's library. */
+    fun loadCartesiaVoices(bangla: Boolean) {
+        saveSettings()
+        if (!voice.cartesia.ready) {
+            cartesiaStatus = "আগে Cartesia key দিন · Paste your Cartesia key first"
+            return
+        }
+        cartesiaStatus = ""
+        viewModelScope.launch {
+            try {
+                val list = voice.cartesia.listVoices(if (bangla) "bn" else "en")
+                cartesiaVoices.clear()
+                cartesiaVoices.addAll(list)
+                cartesiaStatus = if (list.isEmpty()) "কোনো কণ্ঠ পাওয়া যায়নি · No voices found" else "ok"
+            } catch (e: com.marin.talkingai.voice.VoiceException) {
+                cartesiaStatus = e.message ?: "Cartesia error"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                cartesiaStatus = "Cartesia-তে যাওয়া যাচ্ছে না · Can't reach Cartesia: ${e.javaClass.simpleName}"
+            }
+        }
+    }
+
+    fun chooseCartesiaVoice(v: com.marin.talkingai.voice.CartesiaVoice) {
+        cartesiaVoice = v.id
+        cartesiaVoiceName = v.name
+        saveSettings()
+    }
+
+    /** Speaks a test line with the chosen Cartesia voice. */
+    fun testCartesia() {
+        saveSettings()
+        if (!voice.cartesia.ready || cartesiaVoice.isBlank()) {
+            cartesiaStatus = "Key আর একটা কণ্ঠ বেছে নিন · Add the key and choose a voice"
+            return
+        }
+        cartesiaStatus = ""
+        viewModelScope.launch {
+            val f = java.io.File(getApplication<Application>().cacheDir, "cartesia_test.wav")
+            try {
+                voice.cartesia.tts("হাই!", cartesiaVoice.trim(), true, "happy", 1f, f)
+                cartesiaStatus = "ok"
+                stoppedByUser = true
+                voice.speak("হাই! আমি ${character.nameBn}। এখন আমি Cartesia-র কণ্ঠে কথা বলছি। Sounds nice, right?", "happy")
+            } catch (e: com.marin.talkingai.voice.VoiceException) {
+                cartesiaStatus = e.message ?: "Cartesia error"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                cartesiaStatus = "Cartesia-তে যাওয়া যাচ্ছে না · Can't reach Cartesia: ${e.javaClass.simpleName}"
+            } finally {
+                f.delete()
+            }
+        }
+    }
+
+    /** Instant-clones the user's own voice (file or recording) on Cartesia. */
+    fun cloneOnCartesia(name: String, uri: android.net.Uri?) {
+        if (voiceBusy) return
+        saveSettings()
+        if (!voice.cartesia.ready) {
+            voiceWork = "আগে Settings-এ Cartesia key দিন · Add your Cartesia key in Settings first"
+            return
+        }
+        voiceBusy = true
+        voiceWork = "Cartesia-তে কণ্ঠ ক্লোন হচ্ছে… · Cloning on Cartesia…"
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val wav = java.io.File(app.cacheDir, "cartesia_clip.wav")
+            try {
+                withContext(Dispatchers.IO) {
+                    if (uri == null) {
+                        sampleFile.copyTo(wav, overwrite = true)
+                    } else {
+                        // Cartesia takes WAV/MP3/OGG, not MP4/M4A — decode anything to a 60 s WAV.
+                        val (pcm, rate) = com.marin.talkingai.voice.VoiceMatch.decode(app, uri, maxSeconds = 60)
+                            ?: throw com.marin.talkingai.voice.VoiceException("এই ফাইল থেকে শব্দ পড়া গেল না · Couldn't read sound from this file")
+                        val bytes = java.nio.ByteBuffer.allocate(pcm.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        pcm.forEach { bytes.putShort((it.coerceIn(-1f, 1f) * 32767f).toInt().toShort()) }
+                        com.marin.talkingai.voice.ElevenLabs.writeWav(wav, bytes.array(), rate)
+                    }
+                }
+                val lang = if (micLanguage.startsWith("bn")) "bn" else "en"
+                val id = voice.cartesia.clone(wav, "audio/wav", name.ifBlank { "My voice" }, lang)
+                val v = com.marin.talkingai.data.MyVoice(
+                    com.marin.talkingai.voice.MarinVoice.CARTESIA + id,
+                    name.ifBlank { "My voice" } + " (Cartesia)",
+                    System.currentTimeMillis(),
+                )
+                myVoices += v
+                prefs.myVoices = myVoices.toList()
+                voiceWork = "✓ Cartesia-তে কণ্ঠ তৈরি হয়েছে। নিচে কোন চরিত্র ব্যবহার করবে বেছে নিন। · Voice cloned — pick a character below."
+            } catch (e: com.marin.talkingai.voice.VoiceException) {
+                voiceWork = e.message ?: "Error"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                voiceWork = "সমস্যা হয়েছে · Problem: ${e.javaClass.simpleName}: ${e.message ?: ""}"
+            } finally {
+                wav.delete()
+                voiceBusy = false
+            }
+        }
+    }
+
     /** Sends the chosen file (or the recording) to the voice server's clone endpoint. */
     fun cloneOnServer(name: String, uri: android.net.Uri?) {
         if (voiceBusy) return
@@ -463,7 +580,12 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         voiceAssignTick++
         applyVoiceSettings()
         loadLocalProfiles()
-        if (!v.id.startsWith(com.marin.talkingai.voice.MarinVoice.LOCAL)) viewModelScope.launch { voice.eleven.deleteVoice(v.id) }
+        when {
+            v.id.startsWith(com.marin.talkingai.voice.MarinVoice.LOCAL) || v.id.startsWith(com.marin.talkingai.voice.MarinVoice.SERVER) -> {}
+            v.id.startsWith(com.marin.talkingai.voice.MarinVoice.CARTESIA) ->
+                viewModelScope.launch { voice.cartesia.deleteVoice(v.id.removePrefix(com.marin.talkingai.voice.MarinVoice.CARTESIA)) }
+            else -> viewModelScope.launch { voice.eleven.deleteVoice(v.id) }
+        }
     }
 
     /** Switch to another character: her own conversation, voice and pictures. */
@@ -481,6 +603,8 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         messages.addAll(store.loadMessages(c.id))
         azureBanglaVoice = prefs.azureBangla(c.id, c.azureBangla)
         serverVoice = prefs.serverVoice(c.id, c.serverVoice)
+        cartesiaVoice = prefs.cartesiaVoice(c.id)
+        cartesiaVoiceName = prefs.cartesiaVoiceName(c.id)
         azureEnglishVoice = prefs.azureEnglish(c.id, c.azureEnglish)
         applyVoiceSettings()
         phase = Phase.IDLE
@@ -789,6 +913,10 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         prefs.voiceServerUrl = voiceServerUrl.trim()
         prefs.voiceSource = voiceSource
         prefs.setServerVoice(character.id, serverVoice)
+        prefs.cartesiaKey = cartesiaKey
+        cartesiaKey = prefs.cartesiaKey
+        prefs.setCartesiaVoice(character.id, cartesiaVoice.trim())
+        prefs.setCartesiaVoiceName(character.id, cartesiaVoiceName)
         prefs.dialogMic = useDialogMic
         prefs.elevenKey = elevenKey
         applyVoiceSettings()
@@ -836,6 +964,9 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         val source = if (fromState) voiceSource else prefs.voiceSource
         voice.useAzure = voice.azure.key.isNotBlank() && (source == "auto" || source == "azure")
         voice.allowServer = source == "auto" || source == "server"
+        voice.cartesia.key = if (fromState) cartesiaKey.trim() else prefs.cartesiaKey
+        voice.cartesiaVoice = (if (fromState) cartesiaVoice else prefs.cartesiaVoice(character.id)).trim()
+        voice.allowCartesia = source == "auto" || source == "cartesia"
         cloudEars.key = voice.azure.key
         cloudEars.region = voice.azure.region
     }
