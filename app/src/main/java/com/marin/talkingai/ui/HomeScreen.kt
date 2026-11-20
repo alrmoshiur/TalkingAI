@@ -221,7 +221,7 @@ fun HomeScreen(vm: MarinViewModel) {
                 if (shown) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                 if (shown) "Hide buttons" else "Show buttons",
                 size = 36,
-            ) { vm.setControlsHidden(shown) }
+            ) { vm.hideControls(shown) }
         }
     }
 }

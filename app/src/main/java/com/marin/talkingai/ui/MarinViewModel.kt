@@ -80,6 +80,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     var bargeIn by mutableStateOf(prefs.bargeIn)
     var controlsAlpha by mutableStateOf(prefs.controlsAlpha)
     var controlsHidden by mutableStateOf(prefs.controlsHidden)
+        private set
     var settingsUnlocked by mutableStateOf(prefs.settingsUnlocked)
         private set
     /** The app is on screen (not in the background). */
@@ -739,7 +740,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setControlsHidden(hidden: Boolean) {
+    fun hideControls(hidden: Boolean) {
         controlsHidden = hidden
         prefs.controlsHidden = hidden
     }

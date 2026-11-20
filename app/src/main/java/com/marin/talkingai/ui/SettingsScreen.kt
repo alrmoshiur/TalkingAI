@@ -334,7 +334,7 @@ fun SettingsScreen(vm: MarinViewModel) {
             Section("🔘 বোতাম · Buttons") {
                 Text("উজ্জ্বলতা · Brightness: ${(vm.controlsAlpha * 100).toInt()}%", fontSize = 14.sp)
                 Slider(value = vm.controlsAlpha, onValueChange = { vm.updateControlsAlpha(it) }, valueRange = 0.15f..1f)
-                SwitchRow("বোতাম লুকিয়ে রাখো · Hide the buttons", vm.controlsHidden) { vm.setControlsHidden(it) }
+                SwitchRow("বোতাম লুকিয়ে রাখো · Hide the buttons", vm.controlsHidden) { vm.hideControls(it) }
                 Hint("লুকানো থাকলে মূল স্ক্রিনের নিচে ডান কোণে ছোট 👁 বোতাম চাপলে আবার দেখা যাবে।")
             }
 
