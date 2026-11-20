@@ -34,6 +34,12 @@ class MarinVoice(context: Context) {
     val azure = AzureSynth()
     var useAzure = false
     val eleven = ElevenLabs()
+    /** The user's own Gemini voice server, and the voice the current character uses on it. */
+    val server = VoiceServer()
+    var serverVoice = ""
+    var serverStyle = "natural"
+    private val useServer: Boolean get() = server.ready && serverVoice.isNotBlank()
+    @Volatile private var serverWarned = false
     /** The user's own (cloned) voice for the current character, or "". */
     var customVoiceId = ""
     private val useCustom: Boolean get() = customVoiceId.isNotBlank() && eleven.ready
@@ -118,7 +124,8 @@ class MarinVoice(context: Context) {
             val all = StringBuffer()
             val unspoken = StringBuffer()
             try {
-                val cloud = useAzure || (activeVoiceId.isNotBlank() && !activeVoiceId.startsWith(LOCAL) && eleven.ready)
+                val cloud = useAzure || useServer ||
+                    (activeVoiceId.isNotBlank() && !activeVoiceId.startsWith(LOCAL) && (eleven.ready || server.ready))
                 val phoneOk = if (cloud) phone.isReady else phone.awaitReady()
                 if (!cloud && !phoneOk) {
                     withContext(Dispatchers.Main) {
@@ -226,7 +233,11 @@ class MarinVoice(context: Context) {
                 withContext(Dispatchers.Main) { onVoiceError?.invoke("Voice Match error — using the normal voice") }
             }
         }
-        if (activeVoiceId.isNotBlank() && !activeVoiceId.startsWith(LOCAL) && eleven.ready) {
+        // A voice cloned on the user's own voice server.
+        if (activeVoiceId.startsWith(SERVER) && server.ready) {
+            if (serverSpeak(text, activeVoiceId.removePrefix(SERVER), out)) return true
+        }
+        if (activeVoiceId.isNotBlank() && !activeVoiceId.startsWith(LOCAL) && !activeVoiceId.startsWith(SERVER) && eleven.ready) {
             try {
                 if (eleven.synth(activeVoiceId, text, bangla, mood, out)) return true
             } catch (e: VoiceException) {
@@ -235,6 +246,8 @@ class MarinVoice(context: Context) {
                 withContext(Dispatchers.Main) { onVoiceError?.invoke("ElevenLabs unreachable — using the normal voice") }
             }
         }
+        // The character's voice on the user's Gemini voice server.
+        if (useServer && serverSpeak(text, serverVoice, out)) return true
         if (useAzure) {
             try {
                 if (azure.synth(text, bangla, mood, out)) return true
@@ -245,6 +258,24 @@ class MarinVoice(context: Context) {
             }
         }
         return phone.synth(text, bangla, mood, out)
+    }
+
+    private suspend fun serverSpeak(text: String, voiceId: String, out: File): Boolean {
+        return try {
+            server.tts(text, voiceId, serverStyle, azure.rate, out)
+        } catch (e: Exception) {
+            if (!serverWarned) {
+                serverWarned = true
+                val msg = (e as? VoiceException)?.message ?: "Voice server unreachable"
+                withContext(Dispatchers.Main) { onVoiceError?.invoke("$msg — using the other voice") }
+            }
+            false
+        }
+    }
+
+    /** Lets a voice-server error be shown again (after settings change). */
+    fun resetWarnings() {
+        serverWarned = false
     }
 
     /** Normal voice (Azure or phone) with an exact pitch factor, optionally a specific voice. */
@@ -428,7 +459,8 @@ class MarinVoice(context: Context) {
 
     private fun cacheKey(text: String, bangla: Boolean, mood: String): String {
         val raw = listOf(
-            "v3", engineName(), if (bangla) azure.banglaVoice else azure.englishVoice,
+            "v4", engineName(), if (bangla) azure.banglaVoice else azure.englishVoice,
+            if (useServer) server.baseUrl + serverVoice + serverStyle else "",
             phone.banglaVoiceName, phone.englishVoiceName, azure.pitch, azure.rate, phone.pitch, phone.rate,
             activeVoiceId, matchStrength, mood, text,
         ).joinToString("|")
@@ -546,6 +578,8 @@ class MarinVoice(context: Context) {
     companion object {
         /** Ids of Voice Match voices start with this. */
         const val LOCAL = "local:"
+        /** Ids of voices cloned on the user's voice server start with this. */
+        const val SERVER = "srv:"
         private const val CALIB_BN = "আজ আকাশটা খুব সুন্দর, চলো একটু গল্প করি আর মন খুলে হাসি। তুমি কেমন আছ?"
         private const val CALIB_EN = "Hello there! Today is a lovely day, and I would really love to chat with you for a while."
 

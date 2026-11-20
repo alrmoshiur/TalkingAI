@@ -27,6 +27,8 @@ internal data class Character(
     /** Added to the user's pitch / speed so each character sounds like herself. */
     val pitchShift: Float,
     val rateShift: Float,
+    /** Default voice on the user's Gemini voice server. */
+    val serverVoice: String = "Leda",
 ) {
     val hasRiggedBase: Boolean get() = basePose == PoseBank.BASE
 }
@@ -106,6 +108,7 @@ About you: you're an 18-year-old young woman, the Insect Hashira of the Demon Sl
         azureEnglish = "en-US-EmmaNeural",
         pitchShift = -0.04f,
         rateShift = -0.05f,
+        serverVoice = "Vindemiatrix",
     )
 
     val ALL = listOf(MARIN, SHINOBU)

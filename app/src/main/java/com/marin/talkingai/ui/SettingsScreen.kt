@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.marin.talkingai.data.Prefs
 import com.marin.talkingai.data.ReplyLanguage
 import com.marin.talkingai.data.VoiceEngine
+import com.marin.talkingai.voice.VoiceServer
 
 @Composable
 fun SettingsScreen(vm: MarinViewModel) {
@@ -126,6 +127,33 @@ fun SettingsScreen(vm: MarinViewModel) {
             Section("Marin replies in / মারিন কোন ভাষায় বলবে") {
                 ReplyLanguage.entries.forEach { lang ->
                     RadioRow(lang.label, vm.replyLanguage == lang) { vm.replyLanguage = lang }
+                }
+            }
+
+            Section("🎧 আপনার Gemini ভয়েস সার্ভার · Your voice server") {
+                Hint("আপনার AI Studio-র TTS অ্যাপের public লিংক দিন (…/api/v1)। চালু থাকলে চরিত্ররা এই সার্ভারের Gemini কণ্ঠে কথা বলবে — বাংলা খুব স্বাভাবিক শোনায়।\nগুরুত্বপূর্ণ: 'ais-dev-…' লিংক প্রাইভেট, অ্যাপ থেকে কাজ করে না। AI Studio → Deploy app (Cloud Run) করে পাওয়া লিংক দিন।")
+                OutlinedTextField(
+                    value = vm.voiceServerUrl,
+                    onValueChange = { vm.voiceServerUrl = it.trim() },
+                    label = { Text("https://…run.app/api/v1") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Picker(
+                    "${vm.character.nameBn}-এর কণ্ঠ · Voice for ${vm.character.name}",
+                    VoiceServer.VOICES,
+                    vm.serverVoice,
+                    { vm.serverVoice = it },
+                    { vm.testVoiceServer() },
+                )
+                when (val r = vm.serverTest) {
+                    null -> {}
+                    "" -> Text("পরীক্ষা হচ্ছে… · Testing…", fontSize = 13.sp)
+                    "ok" -> Text("✓ ভয়েস সার্ভার কাজ করছে! · Voice server works!", color = Color(0xFF8BE39A), fontWeight = FontWeight.Bold)
+                    else -> Text(r, color = Color(0xFFFFA4A4), fontSize = 13.sp, lineHeight = 18.sp)
+                }
+                if (vm.voiceServerUrl.isNotBlank()) {
+                    TextButton(onClick = { vm.voiceServerUrl = "" }) { Text("ভয়েস সার্ভার বন্ধ করুন · Turn off") }
                 }
             }
 

@@ -191,6 +191,72 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
 
     fun customVoiceFor(characterId: String) = prefs.customVoice(characterId)
 
+    // ----- the user's own Gemini voice server -----
+
+    var voiceServerUrl by mutableStateOf(prefs.voiceServerUrl)
+    var serverVoice by mutableStateOf(prefs.serverVoice(character.id, character.serverVoice))
+    /** null = not tested, "" = testing, "ok", or the problem. */
+    var serverTest by mutableStateOf<String?>(null)
+        private set
+
+    fun testVoiceServer() {
+        saveSettings()
+        serverTest = ""
+        viewModelScope.launch {
+            val problem = voice.server.test(serverVoice, getApplication<Application>().cacheDir)
+            serverTest = problem ?: "ok"
+            if (problem == null) {
+                stoppedByUser = true
+                voice.speak("হাই! এখন আমি আপনার ভয়েস সার্ভারের কণ্ঠে কথা বলছি।", "happy")
+            }
+        }
+    }
+
+    /** Sends the chosen file (or the recording) to the voice server's clone endpoint. */
+    fun cloneOnServer(name: String, uri: android.net.Uri?) {
+        if (voiceBusy) return
+        saveSettings()
+        if (!voice.server.ready) {
+            voiceWork = "আগে Settings-এ ভয়েস সার্ভারের লিংক দিন · Add your voice server link in Settings first"
+            return
+        }
+        voiceBusy = true
+        voiceWork = "ভয়েস সার্ভারে কণ্ঠ ক্লোন হচ্ছে… · Cloning on your voice server…"
+        viewModelScope.launch {
+            try {
+                val app = getApplication<Application>()
+                val sample: Pair<java.io.File, String> = withContext(Dispatchers.IO) {
+                    if (uri == null) {
+                        sampleFile to "audio/wav"
+                    } else {
+                        val type = app.contentResolver.getType(uri).orEmpty()
+                        if (type.startsWith("video/")) {
+                            com.marin.talkingai.voice.AudioTools.extractAudio(app, uri, app.cacheDir)
+                                ?: throw com.marin.talkingai.voice.VoiceException("এই ভিডিওতে শব্দ নেই · No sound in this video")
+                        } else {
+                            val f = java.io.File(app.cacheDir, "server_sample")
+                            app.contentResolver.openInputStream(uri)?.use { input -> f.outputStream().use { input.copyTo(it) } }
+                            f to type.ifBlank { "audio/mpeg" }
+                        }
+                    }
+                }
+                val id = voice.server.clone(sample.first, sample.second, name.ifBlank { "My voice" }, "Made in Marin AI from the owner's own recording")
+                val v = com.marin.talkingai.data.MyVoice(com.marin.talkingai.voice.MarinVoice.SERVER + id, name.ifBlank { "My voice" } + " (server)", System.currentTimeMillis())
+                myVoices += v
+                prefs.myVoices = myVoices.toList()
+                voiceWork = "✓ সার্ভারে কণ্ঠ তৈরি হয়েছে (id: $id)। নিচে কোন চরিত্র ব্যবহার করবে বেছে নিন।"
+            } catch (e: com.marin.talkingai.voice.VoiceException) {
+                voiceWork = e.message ?: "Error"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                voiceWork = "সমস্যা হয়েছে · Problem: ${e.javaClass.simpleName}: ${e.message ?: ""}"
+            } finally {
+                voiceBusy = false
+            }
+        }
+    }
+
     // ----- Voice Match (free, on the phone) -----
 
     /** How strongly characters are reshaped towards the user's voice. */
@@ -413,6 +479,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         messages.clear()
         messages.addAll(store.loadMessages(c.id))
         azureBanglaVoice = prefs.azureBangla(c.id, c.azureBangla)
+        serverVoice = prefs.serverVoice(c.id, c.serverVoice)
         azureEnglishVoice = prefs.azureEnglish(c.id, c.azureEnglish)
         applyVoiceSettings()
         phase = Phase.IDLE
@@ -718,6 +785,8 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         prefs.setAzureBangla(character.id, azureBanglaVoice)
         prefs.setAzureEnglish(character.id, azureEnglishVoice)
         prefs.model = model
+        prefs.voiceServerUrl = voiceServerUrl.trim()
+        prefs.setServerVoice(character.id, serverVoice)
         prefs.dialogMic = useDialogMic
         prefs.elevenKey = elevenKey
         applyVoiceSettings()
@@ -758,6 +827,9 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         voice.azure.englishVoice = if (fromState) azureEnglishVoice else prefs.azureEnglish(character.id, character.azureEnglish)
         voice.eleven.key = prefs.elevenKey
         voice.customVoiceId = prefs.customVoice(character.id)
+        voice.server.baseUrl = (if (fromState) voiceServerUrl else prefs.voiceServerUrl).trim()
+        voice.serverVoice = if (fromState) serverVoice else prefs.serverVoice(character.id, character.serverVoice)
+        voice.resetWarnings()
         // With an Azure key, both her voice and her hearing use Azure (works on every phone).
         voice.useAzure = voice.azure.key.isNotBlank()
         cloudEars.key = voice.azure.key

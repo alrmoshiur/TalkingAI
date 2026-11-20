@@ -123,6 +123,13 @@ fun VoicesScreen(vm: MarinViewModel) {
                 ) {
                     Text(if (vm.voiceBusy) "তৈরি হচ্ছে… · Working…" else "ফ্রি কণ্ঠ তৈরি করুন · Create free voice", fontWeight = FontWeight.Bold)
                 }
+                if (vm.voiceServerUrl.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = { vm.cloneOnServer(name, fileUri.takeIf { !vm.sampleRecorded }) },
+                        enabled = (fileUri != null || vm.sampleRecorded) && agreed && !vm.voiceBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("আমার ভয়েস সার্ভারে ক্লোন করুন · Clone on my voice server") }
+                }
                 if (vm.voiceBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 if (vm.voiceWork.isNotBlank()) Text(vm.voiceWork, fontSize = 13.sp, color = SoftText.copy(alpha = 0.9f))
             }

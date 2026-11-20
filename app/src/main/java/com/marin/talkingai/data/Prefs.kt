@@ -123,6 +123,15 @@ class Prefs(context: Context) {
             sp.edit().putString("my_voices", arr.toString()).apply()
         }
 
+    /** The user's own Gemini voice server (…/api/v1). */
+    var voiceServerUrl: String
+        get() = str("voice_server")
+        set(v) = put("voice_server", v)
+
+    fun serverVoice(characterId: String, default: String): String = str("server_voice_$characterId", default)
+
+    fun setServerVoice(characterId: String, v: String) = put("server_voice_$characterId", v)
+
     var matchStrength: Float
         get() = sp.getFloat("match_strength", 0.85f)
         set(v) = sp.edit().putFloat("match_strength", v).apply()
