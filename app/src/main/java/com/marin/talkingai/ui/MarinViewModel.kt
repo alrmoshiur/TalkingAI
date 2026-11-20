@@ -194,6 +194,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     // ----- the user's own Gemini voice server -----
 
     var voiceServerUrl by mutableStateOf(prefs.voiceServerUrl)
+    var voiceSource by mutableStateOf(prefs.voiceSource)
     var serverVoice by mutableStateOf(prefs.serverVoice(character.id, character.serverVoice))
     /** null = not tested, "" = testing, "ok", or the problem. */
     var serverTest by mutableStateOf<String?>(null)
@@ -786,6 +787,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         prefs.setAzureEnglish(character.id, azureEnglishVoice)
         prefs.model = model
         prefs.voiceServerUrl = voiceServerUrl.trim()
+        prefs.voiceSource = voiceSource
         prefs.setServerVoice(character.id, serverVoice)
         prefs.dialogMic = useDialogMic
         prefs.elevenKey = elevenKey
@@ -831,7 +833,9 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         voice.serverVoice = if (fromState) serverVoice else prefs.serverVoice(character.id, character.serverVoice)
         voice.resetWarnings()
         // With an Azure key, both her voice and her hearing use Azure (works on every phone).
-        voice.useAzure = voice.azure.key.isNotBlank()
+        val source = if (fromState) voiceSource else prefs.voiceSource
+        voice.useAzure = voice.azure.key.isNotBlank() && (source == "auto" || source == "azure")
+        voice.allowServer = source == "auto" || source == "server"
         cloudEars.key = voice.azure.key
         cloudEars.region = voice.azure.region
     }

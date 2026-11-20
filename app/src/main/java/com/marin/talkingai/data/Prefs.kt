@@ -123,6 +123,11 @@ class Prefs(context: Context) {
             sp.edit().putString("my_voices", arr.toString()).apply()
         }
 
+    /** Where her voice comes from: "auto" (best available), "phone" (unlimited), "azure" or "server". */
+    var voiceSource: String
+        get() = str("voice_source", "auto")
+        set(v) = put("voice_source", v)
+
     /** The user's own Gemini voice server (…/api/v1). */
     var voiceServerUrl: String
         get() = str("voice_server")

@@ -17,7 +17,10 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
-class VoiceException(message: String) : Exception(message)
+open class VoiceException(message: String) : Exception(message)
+
+/** The cloud voice's free quota ran out for now (HTTP 429). */
+class QuotaException(message: String) : VoiceException(message)
 
 /** Turns a sentence into a WAV file. */
 interface Synth {
@@ -174,6 +177,13 @@ class PhoneSynth(context: Context) : Synth {
         if (readyFlag) try { tts.stop() } catch (_: Exception) {}
         pending.values.forEach { it.complete(false) }
         pending.clear()
+    }
+
+    /** Package of the speech engine in use (e.g. com.google.android.tts), or "" if none. */
+    fun engineInUse(): String = try {
+        if (readyFlag) tts.defaultEngine.orEmpty().let { engineName ?: it } else ""
+    } catch (e: Exception) {
+        ""
     }
 
     /** True when the phone has no voice data for this language. */

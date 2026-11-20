@@ -48,6 +48,7 @@ class VoiceServer {
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             checkPrivate(conn, code)
+            if (code == 429) throw QuotaException(explain(code, conn.errorStream?.bufferedReader()?.readText().orEmpty()))
             if (code !in 200..299) throw VoiceException(explain(code, conn.errorStream?.bufferedReader()?.readText().orEmpty()))
             val bytes = conn.inputStream.use { it.readBytes() }
             val type = conn.contentType.orEmpty()

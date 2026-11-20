@@ -130,6 +130,60 @@ fun SettingsScreen(vm: MarinViewModel) {
                 }
             }
 
+            Section("🔊 কণ্ঠের উৎস · Voice source") {
+                RadioRow("Auto — সবচেয়ে ভালোটা (সার্ভার → Azure → ফোন)", vm.voiceSource == "auto") { vm.voiceSource = "auto" }
+                RadioRow("ফোনের কণ্ঠ — ফ্রি ও আনলিমিটেড (ইন্টারনেট ছাড়াও) · Phone voice, unlimited", vm.voiceSource == "phone") { vm.voiceSource = "phone" }
+                RadioRow("আমার Gemini ভয়েস সার্ভার · My voice server", vm.voiceSource == "server") { vm.voiceSource = "server" }
+                RadioRow("Azure", vm.voiceSource == "azure") { vm.voiceSource = "azure" }
+                Hint("ব্রাউজারের 'নেটিভ' কণ্ঠ আসলে কম্পিউটারের নিজের স্পিচ ইঞ্জিন। ফোনে একই জিনিস হলো ফোনের Text-to-Speech — এটা ফ্রি, কোনো লিমিট নেই। Gemini-র কোটা শেষ হলে অ্যাপ নিজেই ১০ মিনিটের জন্য ফোনের কণ্ঠে চলে যায়।")
+
+                // Phone voice check
+                val engine = vm.voice.phone.engineInUse()
+                val bnVoices = vm.voice.phone.voicesFor(true)
+                val bnMissing = vm.voice.phone.languageMissing(true)
+                val ok = engine.isNotBlank() && bnVoices.isNotEmpty() && !bnMissing
+                Text("ফোনের কণ্ঠ পরীক্ষা · Phone voice check", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(
+                    "ইঞ্জিন: ${engine.ifBlank { "নেই / none" }}" +
+                        (if (engine == "com.google.android.tts") " (Google ✓)" else "") +
+                        "\nবাংলা কণ্ঠ: " + (if (ok) "আছে ✓ (${bnVoices.size}টি)" else "নেই ✗"),
+                    fontSize = 13.sp,
+                    color = if (ok) Color(0xFF8BE39A) else Color(0xFFFFC27A),
+                )
+                if (!ok) {
+                    Hint("১) নিচের বোতাম চেপে 'Speech Recognition & Synthesis from Google' ইনস্টল করুন (ফ্রি)।\n২) 'বাংলা কণ্ঠ ডাউনলোড' চেপে Bangla (Bangladesh) ডাউনলোড করুন।\n৩) 'ফোনের কণ্ঠ সেটিং'-এ গিয়ে Preferred engine হিসেবে Google বেছে নিন, তারপর অ্যাপ বন্ধ করে আবার খুলুন।\nPlay Store না থাকলে (চীনা vivo) Google-এর অফিসিয়াল 'Speech Services by Google' অ্যাপটা নিরাপদ উৎস থেকে ইনস্টল করুন।")
+                }
+                OutlinedButton(onClick = {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.tts")))
+                    } catch (e: Exception) {
+                        open("https://play.google.com/store/apps/details?id=com.google.android.tts")
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Google স্পিচ ইঞ্জিন ইনস্টল · Install Google speech") }
+                OutlinedButton(onClick = {
+                    try {
+                        context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
+                            if (engine.isNotBlank()) setPackage(engine)
+                        })
+                    } catch (e: Exception) {
+                        try { context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)) } catch (_: Exception) {
+                            vm.showNotice("ভয়েস ডাউনলোড পাতা খোলা গেল না · Couldn't open voice downloads")
+                        }
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text("বাংলা কণ্ঠ ডাউনলোড · Download Bangla voice") }
+                OutlinedButton(onClick = {
+                    try {
+                        context.startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+                    } catch (e: Exception) {
+                        vm.showNotice("Settings → Accessibility → Text-to-speech খুলুন · Open it from phone Settings")
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text("ফোনের কণ্ঠ সেটিং · Phone voice settings") }
+                Button(onClick = {
+                    vm.saveSettings()
+                    vm.testVoice(true)
+                }) { Text("শুনে দেখুন · Test voice") }
+            }
+
             Section("🎧 আপনার Gemini ভয়েস সার্ভার · Your voice server") {
                 Hint("আপনার AI Studio-র TTS অ্যাপের public লিংক দিন (…/api/v1)। চালু থাকলে চরিত্ররা এই সার্ভারের Gemini কণ্ঠে কথা বলবে — বাংলা খুব স্বাভাবিক শোনায়।\nগুরুত্বপূর্ণ: 'ais-dev-…' লিংক প্রাইভেট, অ্যাপ থেকে কাজ করে না। AI Studio → Deploy app (Cloud Run) করে পাওয়া লিংক দিন।")
                 OutlinedTextField(

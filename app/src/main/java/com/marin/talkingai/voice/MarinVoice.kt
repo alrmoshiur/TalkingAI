@@ -38,7 +38,12 @@ class MarinVoice(context: Context) {
     val server = VoiceServer()
     var serverVoice = ""
     var serverStyle = "natural"
-    private val useServer: Boolean get() = server.ready && serverVoice.isNotBlank()
+    /** False = never use the voice server (e.g. "unlimited phone voice" mode). */
+    @Volatile var allowServer = true
+    /** After the server's quota runs out, rest it for a while and use the phone voice. */
+    @Volatile private var serverRestUntil = 0L
+    private val useServer: Boolean
+        get() = allowServer && server.ready && serverVoice.isNotBlank() && System.currentTimeMillis() > serverRestUntil
     @Volatile private var serverWarned = false
     /** The user's own (cloned) voice for the current character, or "". */
     var customVoiceId = ""
@@ -261,8 +266,16 @@ class MarinVoice(context: Context) {
     }
 
     private suspend fun serverSpeak(text: String, voiceId: String, out: File): Boolean {
+        if (System.currentTimeMillis() < serverRestUntil) return false
         return try {
             server.tts(text, voiceId, serverStyle, azure.rate, out)
+        } catch (e: QuotaException) {
+            // Like the web app: quota finished → unlimited phone voice (for 10 minutes, then try again).
+            serverRestUntil = System.currentTimeMillis() + 10 * 60_000L
+            withContext(Dispatchers.Main) {
+                onVoiceError?.invoke("Gemini কোটা আপাতত শেষ — ১০ মিনিট ফোনের আনলিমিটেড কণ্ঠে কথা বলছি · Gemini quota used up, using the phone's unlimited voice")
+            }
+            false
         } catch (e: Exception) {
             if (!serverWarned) {
                 serverWarned = true
@@ -276,6 +289,7 @@ class MarinVoice(context: Context) {
     /** Lets a voice-server error be shown again (after settings change). */
     fun resetWarnings() {
         serverWarned = false
+        serverRestUntil = 0L
     }
 
     /** Normal voice (Azure or phone) with an exact pitch factor, optionally a specific voice. */
