@@ -41,6 +41,28 @@ import kotlin.random.Random
 private const val FACE_FRAC = 0.31f
 /** Her eyes sit this far down the screen. */
 private const val FACE_Y = 0.34f
+/** Mouth opening while talking, in face units (same in every pose). */
+private const val MOUTH_OPEN_MAX = 0.15f
+private const val MOUTH_OPEN_REST = 0.03f
+private const val LIP_MESH_X = 24
+private const val LIP_MESH_Y = 12
+
+/** A touch brighter, warmer and more vivid than the original pictures. */
+private val LOOK = run {
+    val s = 1.10f
+    val c = 1.06f
+    val b = 12f
+    val lr = 0.2126f
+    val lg = 0.7152f
+    val lb = 0.0722f
+    val off = 128f * (1f - c) + b
+    floatArrayOf(
+        c * ((1 - s) * lr + s), c * ((1 - s) * lg), c * ((1 - s) * lb), 0f, off + 3f,
+        c * ((1 - s) * lr), c * ((1 - s) * lg + s), c * ((1 - s) * lb), 0f, off,
+        c * ((1 - s) * lr), c * ((1 - s) * lg), c * ((1 - s) * lb + s), 0f, off - 2f,
+        0f, 0f, 0f, 1f, 0f,
+    )
+}
 
 private enum class PKind { HEART, SPARK, MOTE, DROP }
 
@@ -97,7 +119,14 @@ private class Animator {
     val particles = ArrayList<Particle>()
     val rnd = Random(7)
     val verts = FloatArray((PoseBank.MESH_X + 1) * (PoseBank.MESH_Y + 1) * 2)
-    val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
+    val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        colorFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(LOOK))
+    }
+    val lipPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        colorFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(LOOK))
+    }
+    val lipVerts = FloatArray((LIP_MESH_X + 1) * (LIP_MESH_Y + 1) * 2)
+    val composeFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(LOOK.copyOf()))
 
     fun approach(cur: Float, target: Float, rate: Float, dt: Float) = cur + (target - cur) * (1f - exp(-rate * dt))
 }
@@ -113,6 +142,8 @@ internal fun MarinStage(
     mouth: () -> Pair<Float, Float>,
     micLevel: () -> Float,
     modifier: Modifier = Modifier,
+    /** How visible the buttons are (0 = hidden): the vignette is only as dark as they need. */
+    controls: Float = 1f,
 ) {
     val context = LocalContext.current
     val anim = remember { Animator() }
@@ -154,7 +185,7 @@ internal fun MarinStage(
         } else {
             drawPose(cur, anim, 1f, pc)
         }
-        drawAtmosphere(anim, phase)
+        drawAtmosphere(anim, phase, controls)
         drawEffects(anim, phase, mood, dt)
     }
 }
@@ -349,14 +380,14 @@ private fun DrawScope.drawPose(p: PoseArt, an: Animator, am: Float, place: Place
     if (oy > 0.5f) {
         drawImage(
             p.image, srcOffset = IntOffset(0, 0), srcSize = IntSize(iw, 2),
-            dstOffset = IntOffset(ox.toInt(), 0), dstSize = IntSize(ceil(w * s).toInt() + 1, ceil(oy).toInt() + 2), alpha = am,
+            dstOffset = IntOffset(ox.toInt(), 0), dstSize = IntSize(ceil(w * s).toInt() + 1, ceil(oy).toInt() + 2), alpha = am, colorFilter = an.composeFilter,
         )
     }
     val bottom = oy + h * s
     if (bottom < ch) {
         drawImage(
             p.image, srcOffset = IntOffset(0, ih - 2), srcSize = IntSize(iw, 2),
-            dstOffset = IntOffset(ox.toInt(), bottom.toInt() - 2), dstSize = IntSize(ceil(w * s).toInt() + 1, ceil(ch - bottom).toInt() + 4), alpha = am,
+            dstOffset = IntOffset(ox.toInt(), bottom.toInt() - 2), dstSize = IntSize(ceil(w * s).toInt() + 1, ceil(ch - bottom).toInt() + 4), alpha = am, colorFilter = an.composeFilter,
         )
     }
 
@@ -439,17 +470,24 @@ private fun DrawScope.drawPose(p: PoseArt, an: Animator, am: Float, place: Place
             val cut = p.cut
             if (ma > 0.01f && sp.squash && p.clean != null && cut != null) {
                 // Her own drawn mouth, opened and closed with the voice.
-                drawImage(p.clean, Offset(sp.cleanX, sp.cleanY), alpha = ma)
-                val f = sp.openMin + (sp.openMax - sp.openMin) * an.mouthOpen
-                val sx = 1f + 0.35f * max(0f, f - 1f) + 0.08f * (an.mouthWide - 0.4f)
+                drawImage(p.clean, Offset(sp.cleanX, sp.cleanY), alpha = ma, colorFilter = an.composeFilter)
+                val f = if (sp.openMin >= 0.5f) {
+                    // talking through a grin: keep the grin, just move it a little
+                    sp.openMin + (1f - sp.openMin) * an.mouthOpen
+                } else {
+                    // Every pose opens to the same size for the same sound, whatever was drawn.
+                    val drawn = max(4f, cut.height * 0.8f)
+                    (e * (MOUTH_OPEN_REST + MOUTH_OPEN_MAX * an.mouthOpen) / drawn).coerceIn(0.08f, 2.2f)
+                }
+                val sx = 1f + 0.45f * max(0f, f - 1f) + 0.08f * (an.mouthWide - 0.4f)
                 withTransform({ scale(sx, f, Offset(sp.mouthX, sp.mouthTop)) }) {
-                    drawImage(cut, Offset(sp.cutX, sp.cutY), alpha = ma)
+                    drawImage(cut, Offset(sp.cutX, sp.cutY), alpha = ma, colorFilter = an.composeFilter)
                 }
             } else if (ma > 0.01f && p.lips != null && sp.lineY != null) {
                 // Her lower lip (and chin) really drops: the lips part along her own lip line.
-                drawLipsMesh(p, an.mouthOpen * an.mouthAlpha, an.mouthWide, am)
+                drawLipsMesh(p, an.mouthOpen * an.mouthAlpha, an.mouthWide, am, an)
             } else if (ma > 0.01f && sp.hasMouth && sp.mouthW > 0f) {
-                drawInnerMouth(an.mouthOpen, an.mouthWide, ma, Offset(sp.mouthX, sp.mouthY), sp.mouthRot, sp.mouthW)
+                drawInnerMouth(an.mouthOpen, an.mouthWide, ma, Offset(sp.mouthX, sp.mouthY), sp.mouthRot, sp.mouthW, e)
             }
             // Blush that comes and goes with her mood.
             if (an.blush > 0.02f) {
@@ -464,24 +502,26 @@ private fun DrawScope.drawPose(p: PoseArt, an: Animator, am: Float, place: Place
             }
             val blink = p.blink
             // A real blink is quick: show it fully closed or not at all (no see-through eyes).
-            if (blink != null && an.eyesClosed > 0.45f) drawImage(blink, Offset(sp.blinkX, sp.blinkY), alpha = am)
+            if (blink != null && an.eyesClosed > 0.45f) drawImage(blink, Offset(sp.blinkX, sp.blinkY), alpha = am, colorFilter = an.composeFilter)
         }
     }
 }
 
 /**
  * Mouth that opens like a 2D animation rig: the upper lip stays on her drawn lip
- * line, the lower lip and chin move down (most in the middle, not at the
- * corners), and the inside of the mouth shows in between.
+ * line, the lower lip drops (most in the middle, not at the corners) and the chin
+ * follows softly through a mesh, fading to nothing before the neck — so nothing
+ * below the chin ever moves or tears.
  */
-private fun DrawScope.drawLipsMesh(p: PoseArt, open: Float, wide: Float, alpha: Float) {
+private fun DrawScope.drawLipsMesh(p: PoseArt, open: Float, wide: Float, alpha: Float, an: Animator) {
     val sp = p.spec
-    val lips = p.lips ?: return
+    val lb = p.lipsBitmap ?: return
     val line = sp.lineY ?: return
-    val lw = lips.width
-    val lh = lips.height
+    val lw = lb.width
+    val lh = lb.height
     val n = line.size - 1
-    val h = sp.mouthW * 0.24f * open * (1f - 0.25f * wide)
+    // Same opening in every pose (in face units), not tied to how wide her smile is drawn.
+    val h = sp.faceUnit * MOUTH_OPEN_MAX * open * (1f - 0.22f * wide)
     if (h < 0.8f) return
     fun lineAt(x: Float): Float {
         val u = (x / (lw - 1) * n).coerceIn(0f, n.toFloat())
@@ -512,7 +552,7 @@ private fun DrawScope.drawLipsMesh(p: PoseArt, open: Float, wide: Float, alpha: 
         }
         close()
     }
-    drawPath(inside, Color(0xFF5A1E26), alpha = alpha)
+    drawPath(inside, Color(0xFF5A1E26), alpha = alpha, colorFilter = an.composeFilter)
     clipPath(inside) {
         val cx = sp.lipsX + (left + right) / 2f
         val tw = (right - left) * 0.42f
@@ -532,25 +572,38 @@ private fun DrawScope.drawLipsMesh(p: PoseArt, open: Float, wide: Float, alpha: 
             )
         }
     }
-    // Lower lip + chin, column by column, moved down by the opening.
-    var x = 0
-    while (x < lw) {
-        val cw = minOf(2, lw - x)
-        val s = shift(x + cw / 2f)
-        if (s >= 0.3f) {
-            val cut = (lineAt(x + cw / 2f) - sp.lipsY - 1f).toInt().coerceIn(0, lh - 1)
-            translate(sp.lipsX + x, sp.lipsY + cut + s) {
-                drawImage(
-                    lips,
-                    srcOffset = androidx.compose.ui.unit.IntOffset(x, cut),
-                    srcSize = androidx.compose.ui.unit.IntSize(cw, lh - cut),
-                    dstOffset = androidx.compose.ui.unit.IntOffset.Zero,
-                    dstSize = androidx.compose.ui.unit.IntSize(cw, lh - cut),
-                    alpha = alpha,
-                )
-            }
+    // Lower lip + chin through a mesh: full drop at the lips, none at the bottom edge.
+    val nx = LIP_MESH_X
+    val ny = LIP_MESH_Y
+    val v = an.lipVerts
+    var k = 0
+    for (j in 0..ny) {
+        val yl = lh * j.toFloat() / ny
+        for (i in 0..nx) {
+            val xl = lw * i.toFloat() / nx
+            val lineLocal = lineAt(xl) - sp.lipsY
+            val fall = if (yl <= lineLocal) 1f else 1f - smooth01((yl - lineLocal) / max(1f, lh - lineLocal))
+            v[k++] = sp.lipsX + xl
+            v[k++] = sp.lipsY + yl + shift(xl) * fall
         }
-        x += cw
+    }
+    // Only what lies below her (moved) lower-lip line is drawn.
+    val below = Path().apply {
+        var x = 0f
+        moveTo(sp.lipsX, lineAt(0f) + shift(0f) - 1f)
+        while (x <= lw) {
+            lineTo(sp.lipsX + x, lineAt(x) + shift(x) - 1f)
+            x += 2f
+        }
+        lineTo(sp.lipsX + lw, sp.lipsY + lh + h + 2f)
+        lineTo(sp.lipsX, sp.lipsY + lh + h + 2f)
+        close()
+    }
+    clipPath(below) {
+        drawIntoCanvas { c ->
+            an.lipPaint.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
+            c.nativeCanvas.drawBitmapMesh(lb, nx, ny, v, 0, null, 0, an.lipPaint)
+        }
     }
 }
 
@@ -558,9 +611,9 @@ private fun DrawScope.drawLipsMesh(p: PoseArt, open: Float, wide: Float, alpha: 
  * A small opening between her lips, sized to her own smile, so the face keeps
  * the artist's mouth shape and just opens with each syllable.
  */
-private fun DrawScope.drawInnerMouth(open: Float, wide: Float, alpha: Float, at: Offset, rot: Float, smileW: Float) {
-    val w = smileW * (0.46f + 0.12f * wide) * (0.85f + 0.15f * open)
-    val h = smileW * 0.30f * open * (1f - 0.3f * wide)
+private fun DrawScope.drawInnerMouth(open: Float, wide: Float, alpha: Float, at: Offset, rot: Float, smileW: Float, unit: Float) {
+    val w = min(smileW, unit * 0.45f) * (0.46f + 0.12f * wide) * (0.85f + 0.15f * open)
+    val h = unit * MOUTH_OPEN_MAX * open * (1f - 0.3f * wide)
     if (h < 1.2f) return
     withTransform({
         translate(at.x, at.y)
@@ -597,7 +650,7 @@ private fun DrawScope.drawInnerMouth(open: Float, wide: Float, alpha: Float, at:
 }
 
 /** Light, colour and vignette over whichever pose is showing. */
-private fun DrawScope.drawAtmosphere(an: Animator, phase: Phase) {
+private fun DrawScope.drawAtmosphere(an: Animator, phase: Phase, controls: Float) {
     val t = an.t
     val cw = size.width
     val ch = size.height
@@ -625,8 +678,22 @@ private fun DrawScope.drawAtmosphere(an: Animator, phase: Phase) {
             ),
         )
     }
-    // Vignette so the controls stay readable.
-    drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.45f), 0.16f to Color.Transparent, 0.62f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.78f)))
+    // Soft light on her face, gently breathing — makes her look lit, not printed.
+    val glow = 0.07f + 0.02f * sin(t * 0.9f)
+    drawRect(
+        Brush.radialGradient(
+            listOf(Color(0xFFFFE6CF).copy(alpha = glow), Color.Transparent),
+            center = Offset(cw / 2f, ch * (FACE_Y + 0.04f)), radius = cw * 0.55f,
+        ),
+    )
+    // Light vignette, only as dark as the buttons need.
+    val c = controls.coerceIn(0f, 1f)
+    drawRect(
+        Brush.verticalGradient(
+            0f to Color.Black.copy(alpha = 0.10f + 0.22f * c), 0.14f to Color.Transparent,
+            0.66f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.18f + 0.45f * c),
+        ),
+    )
 }
 
 private fun DrawScope.drawEffects(an: Animator, phase: Phase, mood: String, dt: Float) {

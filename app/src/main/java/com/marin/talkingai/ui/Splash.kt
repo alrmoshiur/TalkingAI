@@ -63,6 +63,7 @@ fun SplashOverlay() {
                 Spacer(Modifier.height(36.dp))
                 Text("Created by", color = SoftText.copy(alpha = 0.6f), fontSize = 13.sp)
                 Text("MRB", color = MarinGold, fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = 6.sp)
+                Text("Moshiur Rahman Bhuiyan", color = SoftText.copy(alpha = 0.8f), fontSize = 14.sp, letterSpacing = 1.sp)
             }
         }
     }

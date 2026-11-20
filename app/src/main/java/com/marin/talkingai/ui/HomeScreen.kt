@@ -1,5 +1,9 @@
 package com.marin.talkingai.ui
 
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.ui.draw.alpha
+
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
@@ -134,14 +138,19 @@ fun HomeScreen(vm: MarinViewModel) {
             mood = vm.mood,
             mouth = { vm.voice.mouth() },
             micLevel = { vm.micLevel },
+            controls = if (vm.controlsHidden) 0f else vm.controlsAlpha,
             modifier = Modifier.clickable(
                 interactionSource = null,
                 indication = null,
             ) { if (vm.phase == Phase.SPEAKING) vm.stopSpeaking() },
         )
 
+        val shown = !vm.controlsHidden
+        val dim = Modifier.alpha(vm.controlsAlpha)
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
-            TopBar(vm)
+            AnimatedVisibility(visible = shown, enter = fadeIn(), exit = fadeOut()) {
+                Box(dim) { TopBar(vm) }
+            }
             Spacer(Modifier.weight(1f))
 
             // Subtitles (optional) and what she heard.
@@ -184,19 +193,35 @@ fun HomeScreen(vm: MarinViewModel) {
                 }
             }
 
-            Controls(
-                vm = vm,
-                typing = typing,
-                onKeyboard = { typing = !typing },
-                onTalk = { talk() },
-            )
-            Text(
-                "Created by MRB",
-                color = Color.White.copy(alpha = 0.35f),
-                fontSize = 10.sp,
-                letterSpacing = 1.sp,
-                modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 4.dp),
-            )
+            AnimatedVisibility(visible = shown, enter = fadeIn(), exit = fadeOut()) {
+                Column(dim, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Controls(
+                        vm = vm,
+                        typing = typing,
+                        onKeyboard = { typing = !typing },
+                        onTalk = { talk() },
+                    )
+                    Text(
+                        "Created by Moshiur Rahman Bhuiyan (MRB)",
+                        color = Color.White.copy(alpha = 0.35f),
+                        fontSize = 10.sp,
+                        letterSpacing = 1.sp,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
+            }
+        }
+        // Small eye button: hide / show the buttons (always there, very faint).
+        Box(
+            Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
+                .padding(end = 10.dp, bottom = if (shown) 150.dp else 14.dp)
+                .alpha(if (shown) 0.55f * vm.controlsAlpha.coerceAtLeast(0.5f) else 0.35f),
+        ) {
+            GlassIcon(
+                if (shown) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                if (shown) "Hide buttons" else "Show buttons",
+                size = 36,
+            ) { vm.setControlsHidden(shown) }
         }
     }
 }

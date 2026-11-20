@@ -69,6 +69,8 @@ internal class PoseArt(
     val clean: ImageBitmap?,
     val cut: ImageBitmap?,
     val lips: ImageBitmap?,
+    /** The lips sprite for the mouth mesh. */
+    val lipsBitmap: Bitmap?,
     /** Hair weight (0..1) at each mesh vertex. */
     val hair: FloatArray,
 )
@@ -124,7 +126,8 @@ internal class PoseBank(private val context: Context, poses: List<PoseSpec>) {
             val c = s.hair?.getOrNull(i)
             if (c == null || c !in '0'..'9') 0f else (c - '0') / 9f
         }
-        return PoseArt(s, full.asImageBitmap(), full, bmp(s.blink), bmp(s.clean), bmp(s.cut), bmp(s.lips), hair)
+        val lips = if (s.lips == 0) null else BitmapFactory.decodeResource(context.resources, s.lips, opts)
+        return PoseArt(s, full.asImageBitmap(), full, bmp(s.blink), bmp(s.clean), bmp(s.cut), lips?.asImageBitmap(), lips, hair)
     }
 
     companion object {

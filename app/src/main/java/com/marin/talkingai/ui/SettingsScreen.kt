@@ -331,8 +331,17 @@ fun SettingsScreen(vm: MarinViewModel) {
                 Slider(value = vm.speechRate, onValueChange = { vm.speechRate = it }, valueRange = 0.7f..1.4f)
             }
 
+            Section("🔘 বোতাম · Buttons") {
+                Text("উজ্জ্বলতা · Brightness: ${(vm.controlsAlpha * 100).toInt()}%", fontSize = 14.sp)
+                Slider(value = vm.controlsAlpha, onValueChange = { vm.updateControlsAlpha(it) }, valueRange = 0.15f..1f)
+                SwitchRow("বোতাম লুকিয়ে রাখো · Hide the buttons", vm.controlsHidden) { vm.setControlsHidden(it) }
+                Hint("লুকানো থাকলে মূল স্ক্রিনের নিচে ডান কোণে ছোট 👁 বোতাম চাপলে আবার দেখা যাবে।")
+            }
+
             Section("Talking") {
-                SwitchRow("Hands-free: listen again after she speaks", vm.autoListen) { vm.autoListen = it }
+                SwitchRow("🎧 হ্যান্ড-ফ্রি: বোতাম ছাড়াই সবসময় শুনবে · Hands-free: always listening, no button", vm.autoListen) { vm.autoListen = it }
+                SwitchRow("✋ ওর কথার মাঝে আপনি বললে থেমে শুনবে · Talk over her to interrupt", vm.bargeIn) { vm.bargeIn = it }
+                Hint("হ্যান্ড-ফ্রি চালু থাকলে অ্যাপ খোলা অবস্থায় মাইক নিজে থেকেই শোনে; চুপ থাকলে কোনো ইন্টারনেট/ক্রেডিট খরচ হয় না। ভুল করে থেমে গেলে (টিভি/গানের শব্দে) এটা বন্ধ করুন বা হেডফোন ব্যবহার করুন।")
                 SwitchRow("Use Google voice-typing window for the mic (if she can't hear you)", vm.useDialogMic) { vm.useDialogMic = it }
                 SwitchRow("Show subtitles of what she says", vm.showSubtitles) { vm.showSubtitles = it }
             }
@@ -355,7 +364,7 @@ fun SettingsScreen(vm: MarinViewModel) {
             Section("About · সম্পর্কে") {
                 Text("Marin AI", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = SoftText)
                 Text("Talking anime companions · কথা বলা এনিমে সঙ্গী", fontSize = 13.sp, color = SoftText.copy(alpha = 0.75f))
-                Text("Created by MRB", fontWeight = FontWeight.Bold, color = MarinGold, fontSize = 16.sp)
+                Text("Created by Moshiur Rahman Bhuiyan (MRB)", fontWeight = FontWeight.Bold, color = MarinGold, fontSize = 16.sp)
                 Text("Version 2.0", fontSize = 12.sp, color = SoftText.copy(alpha = 0.55f))
             }
 

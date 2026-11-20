@@ -46,14 +46,18 @@ class CloudEars {
 
     val ready: Boolean get() = key.isNotBlank() && region.isNotBlank()
 
-    fun start(language: String) {
+    /**
+     * Starts listening. [preroll] = audio already heard (when you started talking
+     * over her), so your first words are kept.
+     */
+    fun start(language: String, preroll: ShortArray? = null) {
         stop()
         finishNow = false
         job = scope.launch {
             // Let the end of Marin's own voice fade out of the room first.
-            kotlinx.coroutines.delay(220)
+            if (preroll == null) kotlinx.coroutines.delay(220)
             val pcm = try {
-                record()
+                record(preroll)
             } catch (e: SecurityException) {
                 main { onNothing?.invoke("permission") }
                 return@launch
@@ -102,7 +106,7 @@ class CloudEars {
 
     /** Records until the speaker pauses. Returns 16 kHz mono PCM, or null if nobody spoke. */
     @SuppressLint("MissingPermission")
-    private suspend fun record(): ShortArray? {
+    private suspend fun record(preroll: ShortArray? = null): ShortArray? {
         val rate = SAMPLE_RATE
         val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         fun open(source: Int): AudioRecord? {
@@ -130,6 +134,25 @@ class CloudEars {
         var speechFrames = 0
         var started = false
         var quiet = 0
+        if (preroll != null && preroll.isNotEmpty()) {
+            // Continue an utterance that already began.
+            val m = minOf(preroll.size, out.size)
+            System.arraycopy(preroll, preroll.size - m, out, 0, m)
+            len = m
+            started = true
+            var quietest = Double.MAX_VALUE
+            var i = 0
+            while (i + 320 <= m) {
+                var s2 = 0.0
+                for (j in i until i + 320) s2 += out[j].toDouble() * out[j]
+                val r = sqrt(s2 / 320)
+                if (r > peak) peak = r
+                quietest = minOf(quietest, r)
+                i += 320
+            }
+            floor = quietest.coerceIn(20.0, 600.0)
+            frames = 20
+        }
         try {
             rec.startRecording()
             while (true) {
@@ -141,9 +164,9 @@ class CloudEars {
                 frames++
                 // Background noise = the quietest moments of the first 400 ms
                 // (robust even if the user starts talking straight away).
-                if (frames <= 20) floor = minOf(floor, max(rms, 20.0))
+                if (frames <= 20) floor = minOf(floor, max(rms, 18.0))
                 if (rms > peak) peak = rms
-                val threshold = max(floor * 2.4, 160.0)
+                val threshold = max(floor * 2.0, 120.0)
                 val level = (rms / 4000.0).toFloat().coerceIn(0f, 1f)
                 if (frames % 2 == 0) ui.post { onLevel?.invoke(level) }
 
@@ -153,7 +176,7 @@ class CloudEars {
                 }
                 if (!started) {
                     speechFrames = if (rms > threshold) speechFrames + 1 else 0
-                    if (speechFrames >= 2) started = true
+                    if (speechFrames >= 3) started = true
                     // Keep only the last 0.5 s before speech starts.
                     val keep = rate / 2
                     if (!started && len > keep * 2) {
@@ -246,6 +269,6 @@ class CloudEars {
         const val SAMPLE_RATE = 16000
         private const val MAX_SECONDS = 25
         private const val NO_SPEECH_FRAMES = 400 // 8 s with nobody speaking
-        private const val END_SILENCE_FRAMES = 50 // 1 s pause = done talking
+        private const val END_SILENCE_FRAMES = 45 // 0.9 s pause = done talking
     }
 }

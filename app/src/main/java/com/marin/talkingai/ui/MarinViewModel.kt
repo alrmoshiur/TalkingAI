@@ -29,6 +29,9 @@ enum class Screen { HOME, SETTINGS, MEMORIES, VOICES }
 /** What Marin is doing right now; drives her animation and the controls. */
 enum class Phase { IDLE, LISTENING, THINKING, SPEAKING }
 
+/** Fingerprint of the owner's settings password. */
+private const val SETTINGS_PASSWORD_SHA256 = "2c86e2b9524d18f0af0445700d0cc9b87733c23317ca90281edd64c60aac0cd3"
+
 class MarinViewModel(app: Application) : AndroidViewModel(app) {
     val prefs = Prefs(app)
     private val store = ChatStore(app)
@@ -71,7 +74,18 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     var userName by mutableStateOf(prefs.userName)
     var replyLanguage by mutableStateOf(prefs.replyLanguage)
     var micLanguage by mutableStateOf(prefs.micLanguage)
+    /** Hands-free: she listens by herself (after she speaks, and again whenever you were quiet). */
     var autoListen by mutableStateOf(prefs.autoListen)
+    /** Talking over her makes her stop and listen. */
+    var bargeIn by mutableStateOf(prefs.bargeIn)
+    var controlsAlpha by mutableStateOf(prefs.controlsAlpha)
+    var controlsHidden by mutableStateOf(prefs.controlsHidden)
+    var settingsUnlocked by mutableStateOf(prefs.settingsUnlocked)
+        private set
+    /** The app is on screen (not in the background). */
+    private var appVisible = true
+    private var listenErrors = 0
+    private val barge = com.marin.talkingai.voice.BargeIn()
     var showSubtitles by mutableStateOf(prefs.showSubtitles)
     var pitch by mutableStateOf(prefs.pitch)
     var speechRate by mutableStateOf(prefs.speechRate)
@@ -95,12 +109,18 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         memories.addAll(store.loadMemories())
         applyVoiceSettings()
 
+        barge.herLevel = { voice.mouth().first }
+        barge.onInterrupt = { audio -> onBargeIn(audio) }
         voice.onSpeakingChanged = { speaking ->
             if (speaking) {
                 phase = Phase.SPEAKING
-            } else if (phase == Phase.SPEAKING || phase == Phase.THINKING) {
-                phase = Phase.IDLE
-                if (autoListen && screen == Screen.HOME && !stoppedByUser && hasMicPermission()) startListening()
+                if (handsFreeOn && bargeIn) barge.start()
+            } else {
+                barge.stop()
+                if (phase == Phase.SPEAKING || phase == Phase.THINKING) {
+                    phase = Phase.IDLE
+                    if (handsFreeOn && !stoppedByUser) startListening()
+                }
             }
             if (!speaking) stoppedByUser = false
         }
@@ -115,6 +135,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         val onPartial: (String) -> Unit = { heardText = it }
         val onResult: (String) -> Unit = { text ->
             micLevel = 0f
+            listenErrors = 0
             heardText = text
             send(text)
         }
@@ -122,7 +143,15 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
             micLevel = 0f
             if (phase == Phase.LISTENING) phase = Phase.IDLE
             heardText = ""
-            when (reason) {
+            val quietRetry = handsFreeOn && when (reason) {
+                "silence" -> true
+                "network", "error" -> ++listenErrors <= 3
+                else -> false
+            }
+            if (quietRetry) {
+                // Hands-free: nobody spoke (or a hiccup) — just keep listening, no message.
+                ui.postDelayed({ if (handsFreeOn && phase == Phase.IDLE) startListening() }, if (reason == "silence") 250L else 1500L)
+            } else when (reason) {
                 "network" -> showNotice("ইন্টারনেট দুর্বল, আবার চেষ্টা করুন · Network problem")
                 "permission" -> showNotice("মাইক্রোফোনের অনুমতি দিন · Please allow the microphone")
                 "language" -> showNotice("এই ভাষায় শোনা যাচ্ছে না · Language not supported here — add an Azure key in Settings")
@@ -615,6 +644,23 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         greetOnce()
     }
 
+    /** The user's name: from Settings, or what she remembered from your talks. */
+    private fun knownName(): String? {
+        prefs.userName.trim().takeIf { it.isNotEmpty() }?.let { return it }
+        val patterns = listOf(
+            Regex("(?i)(?:user'?s?|their|friend'?s?|my)\\s+name\\s+is\\s+([\\p{L}][\\p{L}.\\-]{1,20})"),
+            Regex("(?i)(?:called|named)\\s+([\\p{L}][\\p{L}.\\-]{1,20})"),
+            Regex("নাম\\s*(?:হলো|হল|হচ্ছে|:)?\\s*([\\p{L}\\p{M}]{2,20})"),
+        )
+        for (m in memories.reversed()) {
+            for (p in patterns) {
+                val name = p.find(m.text)?.groupValues?.getOrNull(1)?.trim('.', ',', '!', ' ')
+                if (!name.isNullOrBlank() && name.lowercase() !in setOf("is", "the", "marin", "shinobu")) return name
+            }
+        }
+        return null
+    }
+
     /** Say hello once when the app opens. */
     fun greetOnce() {
         if (greeted) return
@@ -626,7 +672,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
             val c = character
             val greeting = when {
                 messages.isEmpty() -> c.greetingNew
-                else -> c.greetingBack.format(prefs.userName.ifBlank { "বন্ধু" })
+                else -> c.greetingBack.format(knownName() ?: "বন্ধু")
             }
             if (messages.isEmpty()) {
                 messages += ChatMessage(fromUser = false, text = greeting)
@@ -662,8 +708,60 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         getApplication<Application>(), android.Manifest.permission.RECORD_AUDIO,
     ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
-    fun startListening() {
+    /** True when she should keep listening by herself. */
+    private val handsFreeOn: Boolean
+        get() = autoListen && appVisible && screen == Screen.HOME && prefs.apiKey.isNotBlank() && hasMicPermission()
+
+    /** You started talking while she was speaking: she stops and listens. */
+    private fun onBargeIn(audio: ShortArray) {
+        if (phase != Phase.SPEAKING) return
+        startListening(audio)
+    }
+
+    /** The app went to the background or came back. */
+    fun onAppVisible(visible: Boolean) {
+        appVisible = visible
+        if (!visible) {
+            barge.stop()
+            if (phase == Phase.LISTENING) cancelListening()
+        } else if (handsFreeOn && phase == Phase.IDLE && greeted) {
+            ui.postDelayed({ if (handsFreeOn && phase == Phase.IDLE) startListening() }, 700L)
+        }
+    }
+
+    /** Leaving / returning to the main screen pauses / resumes hands-free listening. */
+    fun onScreenChanged() {
+        if (screen != Screen.HOME) {
+            barge.stop()
+            if (phase == Phase.LISTENING) cancelListening()
+        } else if (handsFreeOn && phase == Phase.IDLE && greeted) {
+            ui.postDelayed({ if (handsFreeOn && phase == Phase.IDLE) startListening() }, 600L)
+        }
+    }
+
+    fun setControlsHidden(hidden: Boolean) {
+        controlsHidden = hidden
+        prefs.controlsHidden = hidden
+    }
+
+    fun updateControlsAlpha(v: Float) {
+        controlsAlpha = v.coerceIn(0.15f, 1f)
+        prefs.controlsAlpha = controlsAlpha
+    }
+
+    /** Settings are protected by the owner's password (checked by its fingerprint, not stored as text). */
+    fun tryUnlockSettings(password: String): Boolean {
+        val md = java.security.MessageDigest.getInstance("SHA-256").digest(password.trim().toByteArray(Charsets.UTF_8))
+        val hex = md.joinToString("") { "%02x".format(it) }
+        if (hex != SETTINGS_PASSWORD_SHA256) return false
+        settingsUnlocked = true
+        prefs.settingsUnlocked = true
+        return true
+    }
+
+    fun startListening(preroll: ShortArray? = null) {
         if (phase == Phase.THINKING) return
+        barge.stop()
         if (voice.isSpeaking) {
             stoppedByUser = true
             voice.stop()
@@ -677,7 +775,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
             phase = Phase.LISTENING
-            cloudEars.start(micLanguage)
+            cloudEars.start(micLanguage, preroll)
             return
         }
         if (!useDialogMic && !ears.available) {
@@ -710,6 +808,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelListening() {
+        barge.stop()
         ears.stop()
         cloudEars.stop()
         micLevel = 0f
@@ -899,6 +998,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         prefs.replyLanguage = replyLanguage
         prefs.micLanguage = micLanguage
         prefs.autoListen = autoListen
+        prefs.bargeIn = bargeIn
         prefs.showSubtitles = showSubtitles
         prefs.pitch = pitch
         prefs.speechRate = speechRate
@@ -972,6 +1072,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        barge.stop()
         ears.stop()
         cloudEars.stop()
         voice.shutdown()

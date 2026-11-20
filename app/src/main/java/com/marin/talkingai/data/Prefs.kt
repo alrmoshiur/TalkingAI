@@ -64,6 +64,25 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("auto_listen", true)
         set(v) = sp.edit().putBoolean("auto_listen", v).apply()
 
+    /** While she talks, start listening as soon as you speak over her. */
+    var bargeIn: Boolean
+        get() = sp.getBoolean("barge_in", true)
+        set(v) = sp.edit().putBoolean("barge_in", v).apply()
+
+    /** How visible the on-screen buttons are (0.15 … 1). */
+    var controlsAlpha: Float
+        get() = sp.getFloat("controls_alpha", 1f)
+        set(v) = sp.edit().putFloat("controls_alpha", v).apply()
+
+    var controlsHidden: Boolean
+        get() = sp.getBoolean("controls_hidden", false)
+        set(v) = sp.edit().putBoolean("controls_hidden", v).apply()
+
+    /** Settings were opened with the owner's password on this phone. */
+    var settingsUnlocked: Boolean
+        get() = sp.getBoolean("settings_unlocked", false)
+        set(v) = sp.edit().putBoolean("settings_unlocked", v).apply()
+
     /** Use Google's voice-typing window instead of the in-app listener. */
     var dialogMic: Boolean
         get() = sp.getBoolean("dialog_mic", false)
