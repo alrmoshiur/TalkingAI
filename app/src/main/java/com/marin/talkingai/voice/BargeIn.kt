@@ -63,9 +63,8 @@ class BargeIn {
         } catch (_: Exception) {
             null
         }
-        // VOICE_COMMUNICATION turns on the phone's echo cancellation where it exists.
-        val r = open(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-            ?: open(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+        // (Not VOICE_COMMUNICATION: on some phones that switches to "call" audio and makes her quieter.)
+        val r = open(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             ?: open(MediaRecorder.AudioSource.MIC)
         if (r == null) {
             running = false
