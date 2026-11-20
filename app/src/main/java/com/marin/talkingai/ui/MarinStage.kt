@@ -1,15 +1,11 @@
 package com.marin.talkingai.ui
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -17,92 +13,34 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
-import com.marin.talkingai.R
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
-/** Where things are on Marin's picture (pixels of marin_base.jpg). */
-private object Rig {
-    const val W = 1792f
-    const val H = 2388f
-    const val FACE_X = 878f
-    const val FACE_Y = 700f
-    val HEAD_TOP_LEFT = Offset(400f, 180f)
-    const val HEAD_W = 950
-    const val HEAD_H = 1000
-    val NECK = Offset(880f, 1060f)
-    val EYES_TOP_LEFT = Offset(597f, 550f)
-    val MOUTH_CLEAN_TOP_LEFT = Offset(778f, 839f)
-    val MOUTH = Offset(836f, 881f)
-    const val MOUTH_ROT = 17f
-    val CHEEK_L = Offset(742f, 748f)
-    val CHEEK_R = Offset(1008f, 778f)
-}
-
-/** All the pictures the stage needs, decoded once. */
-class StageArt(
-    val base: ImageBitmap,
-    val head: ImageBitmap,
-    val eyesClosed: ImageBitmap,
-    val eyesHappy: ImageBitmap,
-    val mouthClean: ImageBitmap,
-) {
-    companion object {
-        fun load(context: Context): StageArt {
-            val res = context.resources
-            val opts = BitmapFactory.Options().apply {
-                inScaled = false
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            fun bmp(id: Int) = BitmapFactory.decodeResource(res, id, opts)
-            val base = bmp(R.drawable.marin_base)
-            // Head layer = the face area of the picture with soft edges, so it can tilt and nod.
-            val maskSmall = bmp(R.drawable.marin_head_mask)
-            val mask = Bitmap.createScaledBitmap(maskSmall, Rig.HEAD_W, Rig.HEAD_H, true)
-            val head = Bitmap.createBitmap(
-                base, Rig.HEAD_TOP_LEFT.x.toInt(), Rig.HEAD_TOP_LEFT.y.toInt(), Rig.HEAD_W, Rig.HEAD_H,
-            ).copy(Bitmap.Config.ARGB_8888, true)
-            val px = IntArray(Rig.HEAD_W * Rig.HEAD_H)
-            val mx = IntArray(Rig.HEAD_W * Rig.HEAD_H)
-            head.getPixels(px, 0, Rig.HEAD_W, 0, 0, Rig.HEAD_W, Rig.HEAD_H)
-            mask.getPixels(mx, 0, Rig.HEAD_W, 0, 0, Rig.HEAD_W, Rig.HEAD_H)
-            for (i in px.indices) {
-                val a = (mx[i] shr 16) and 0xFF
-                px[i] = (a shl 24) or (px[i] and 0x00FFFFFF)
-            }
-            head.setPixels(px, 0, Rig.HEAD_W, 0, 0, Rig.HEAD_W, Rig.HEAD_H)
-            mask.recycle()
-            maskSmall.recycle()
-            return StageArt(
-                base = base.asImageBitmap(),
-                head = head.asImageBitmap(),
-                eyesClosed = bmp(R.drawable.marin_eyes_closed).asImageBitmap(),
-                eyesHappy = bmp(R.drawable.marin_eyes_happy).asImageBitmap(),
-                mouthClean = bmp(R.drawable.marin_mouth_clean).asImageBitmap(),
-            )
-        }
-    }
-}
+/** Her face (eye distance) is this share of the screen width, in every pose. */
+private const val FACE_FRAC = 0.31f
+/** Her eyes sit this far down the screen. */
+private const val FACE_Y = 0.34f
 
 private enum class PKind { HEART, SPARK, MOTE, DROP }
 
@@ -118,14 +56,36 @@ private class Animator {
     var mouthOpen = 0f
     var mouthWide = 0f
     var mouthAlpha = 0f
+    /** Slow loudness of her voice (drives body and head energy). */
+    var energy = 0f
     var eyesClosed = 0f
-    var happyEyes = 0f
     var nextBlink = 2f
     var blinkStart = -10f
     var doubleBlink = false
     var happyUntil = 0f
+    var happy = 0f
+
+    // Head (rigid): tilt in degrees, side shift and nod in "face units" × 100.
     var tilt = 0f
+    var headX = 0f
     var nod = 0f
+    // A quick nod (emphasis while talking, "mm-hm" while listening), as a spring.
+    var kick = 0f
+    var kickV = 0f
+    var lastKick = 0f
+    var lowSince = 0f
+    // Hair follows the head a moment later (springs → a little overshoot).
+    var hairTilt = 0f
+    var hairTiltV = 0f
+    var hairX = 0f
+    var hairXV = 0f
+    var hairNod = 0f
+    var hairNodV = 0f
+
+    // Listening: notices when you pause, and nods.
+    var micAvg = 0f
+    var micLoudFor = 0f
+
     var zoom = 1f
     var blush = 0.15f
     var bounce = 0f
@@ -136,9 +96,14 @@ private class Animator {
     var lastPeak = 0f
     val particles = ArrayList<Particle>()
     val rnd = Random(7)
+    val verts = FloatArray((PoseBank.MESH_X + 1) * (PoseBank.MESH_Y + 1) * 2)
+    val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
 
     fun approach(cur: Float, target: Float, rate: Float, dt: Float) = cur + (target - cur) * (1f - exp(-rate * dt))
 }
+
+/** Where a pose's face goes on screen: point between the eyes, and screen pixels per face unit. */
+private class Place(val x: Float, val y: Float, val u: Float)
 
 @Composable
 internal fun MarinStage(
@@ -150,68 +115,66 @@ internal fun MarinStage(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val art by produceState<StageArt?>(null, character.hasRiggedBase) {
-        if (!character.hasRiggedBase) {
-            value = null
-            return@produceState
-        }
-        value = withContext(Dispatchers.Default) {
-            try {
-                StageArt.load(context)
-            } catch (e: Throwable) {
-                com.marin.talkingai.data.CrashLog.record(context, "Could not load Marin's pictures", e)
-                null
-            }
-        }
-    }
     val anim = remember { Animator() }
     val bank = remember(character.id) { PoseBank(context, character.poses) }
     val director = remember(character.id) { PoseDirector(character) }
     var frame by remember { mutableLongStateOf(0L) }
-    // Full frame rate only while she talks or listens; half rate when idle (saves battery).
-    val fast = androidx.compose.runtime.rememberUpdatedState(phase == Phase.SPEAKING || phase == Phase.LISTENING)
     LaunchedEffect(Unit) {
-        var odd = false
-        while (true) withFrameNanos {
-            odd = !odd
-            if (fast.value || odd) frame = it
-        }
+        while (true) withFrameNanos { frame = it }
     }
 
     Canvas(modifier.fillMaxSize()) {
         val now = frame
-        val a = art
         drawRect(NightBrown)
         if (now == 0L) return@Canvas
-        if (character.hasRiggedBase && a == null) return@Canvas
-        if (!character.hasRiggedBase && !bank.has(character.basePose)) {
-            bank.request(character.basePose)
-            return@Canvas
-        }
         val dt = if (anim.last == 0L) 0.016f else ((now - anim.last) / 1e9f).coerceIn(0f, 0.1f)
         anim.last = now
         anim.t += dt
         step(anim, dt, phase, mood, mouth(), micLevel())
-        director.update(anim.t, dt, phase, mood, bank)
-        if (director.justSwitched) anim.bounceV -= 45f
-        fun drawId(id: String, alpha: Float) {
-            val pose = if (id == PoseBank.BASE) null else bank.get(id)
-            when {
-                pose != null -> drawPose(pose, anim, mood, alpha)
-                a != null -> drawMarin(a, anim, mood, alpha)
-                else -> bank.get(character.basePose)?.let { drawPose(it, anim, mood, alpha) }
-            }
+        director.update(anim.t, dt, phase, mood, anim.mouthOpen * anim.mouthAlpha, bank)
+        if (director.justSwitched) anim.bounceV -= 30f
+        val cur = bank.get(director.current)
+        if (cur == null) {
+            bank.request(director.current)
+            bank.request(character.basePose)
+            bank.get(character.basePose)?.let { drawPose(it, anim, 1f, placeFor(it.spec, anim.zoom)) }
+            return@Canvas
         }
-        val prev = director.previous
-        if (prev != null && director.fade < 1f) {
-            drawId(prev, 1f)
-            drawId(director.current, director.fade)
+        val prevId = director.previous
+        val prev = if (prevId != null && director.fade < 1f) bank.get(prevId) else null
+        val pc = placeFor(cur.spec, anim.zoom)
+        if (prev != null) {
+            // Face-matched cross-fade: both pictures move together from the old face
+            // position to the new one, so it looks like she moves, not like a cut.
+            val e = smooth(director.fade)
+            val pp = placeFor(prev.spec, anim.zoom)
+            val shared = Place(lerp(pp.x, pc.x, e), lerp(pp.y, pc.y, e), lerp(pp.u, pc.u, e))
+            drawPose(prev, anim, 1f, shared)
+            drawPose(cur, anim, e, shared)
         } else {
-            drawId(director.current, 1f)
+            drawPose(cur, anim, 1f, pc)
         }
         drawAtmosphere(anim, phase)
         drawEffects(anim, phase, mood, dt)
     }
+}
+
+private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
+
+private fun smooth(x: Float): Float {
+    val v = x.coerceIn(0f, 1f)
+    return v * v * (3f - 2f * v)
+}
+
+private fun DrawScope.placeFor(sp: PoseSpec, zoom: Float): Place {
+    val cw = size.width
+    val ch = size.height
+    val unit = sp.faceUnit
+    // Same face size in every pose, but the picture must always cover the width.
+    val u = max(cw / sp.w * unit, FACE_FRAC * cw) * max(1f, zoom)
+    val s = u / unit
+    val ox = safeClamp(cw / 2f - sp.faceX * s, cw - sp.w * s, 0f)
+    return Place(ox + sp.faceX * s, ch * FACE_Y, u)
 }
 
 private fun step(an: Animator, dt: Float, phase: Phase, mood: String, m: Pair<Float, Float>, mic: Float) {
@@ -220,87 +183,127 @@ private fun step(an: Animator, dt: Float, phase: Phase, mood: String, m: Pair<Fl
 
     // Mood or phase changes trigger little reactions.
     if (phase != an.lastPhase) {
-        if (phase == Phase.SPEAKING && mood in setOf("happy", "laughing", "excited", "playful", "love")) {
-            an.happyUntil = t + 1.1f
-            an.bounceV = -90f
-        }
-        if (phase == Phase.LISTENING) an.bounceV = -40f
+        if (phase == Phase.SPEAKING && mood in setOf("happy", "laughing", "excited", "playful", "love")) an.bounceV = -60f
+        if (phase == Phase.LISTENING) an.kickV += 40f // "I'm listening" — a small nod
+        if (phase == Phase.THINKING) an.kickV -= 25f
         an.lastPhase = phase
     }
     if (mood != an.lastMood) {
-        if (mood == "surprised") an.bounceV = -140f
-        if (mood == "excited") an.bounceV = -120f
+        if (mood == "surprised") an.bounceV = -110f
+        if (mood == "excited") an.bounceV = -90f
         an.lastMood = mood
     }
 
     // Mouth: follows the voice, fast to open, a bit slower to close.
     val (open, wide) = if (speaking) m else 0f to 0f
-    an.mouthOpen = an.approach(an.mouthOpen, open, if (open > an.mouthOpen) 38f else 22f, dt)
-    an.mouthWide = an.approach(an.mouthWide, wide, 14f, dt)
-    an.mouthAlpha = an.approach(an.mouthAlpha, if (speaking) 1f else 0f, 14f, dt)
+    an.mouthOpen = an.approach(an.mouthOpen, open, if (open > an.mouthOpen) 34f else 20f, dt)
+    an.mouthWide = an.approach(an.mouthWide, wide, 12f, dt)
+    an.mouthAlpha = an.approach(an.mouthAlpha, if (speaking) 1f else 0f, 12f, dt)
+    an.energy = an.approach(an.energy, if (speaking) open else 0f, 3.5f, dt)
 
-    // Happy "^ ^" eyes now and then on loud, cheerful moments.
+    // Emphasis: a loud syllable after a quiet moment → a small nod, like people do.
+    if (speaking) {
+        if (open < 0.25f) an.lowSince += dt else {
+            if (open > 0.8f && an.lowSince > 0.18f && t - an.lastKick > 0.9f) {
+                an.kickV += 55f + an.rnd.nextFloat() * 35f
+                an.lastKick = t
+            }
+            an.lowSince = 0f
+        }
+    }
+    // Listening: while you talk she nods now and then; when you pause she nods once.
+    if (phase == Phase.LISTENING) {
+        an.micAvg = an.approach(an.micAvg, mic, 6f, dt)
+        if (an.micAvg > 0.18f) {
+            an.micLoudFor += dt
+            if (an.micLoudFor > 2.6f && t - an.lastKick > 2.6f) {
+                an.kickV += 35f
+                an.lastKick = t
+            }
+        } else {
+            if (an.micLoudFor > 0.6f && t - an.lastKick > 0.8f) {
+                an.kickV += 60f
+                an.lastKick = t
+            }
+            an.micLoudFor = 0f
+        }
+    } else {
+        an.micLoudFor = 0f
+    }
+    an.kickV += (-an.kick * 160f - an.kickV * 13f) * dt
+    an.kick += an.kickV * dt
+
+    // Happy "^ ^" moments on loud, cheerful syllables (only adds a squint-like blink).
     if (speaking && open > 0.85f && t - an.lastPeak > 3.5f && mood in setOf("happy", "laughing", "excited", "playful", "love")) {
         an.lastPeak = t
-        if (an.rnd.nextFloat() < 0.35f) an.happyUntil = t + 0.7f
+        if (an.rnd.nextFloat() < 0.35f) an.happyUntil = t + 0.25f
     }
-    an.happyEyes = an.approach(an.happyEyes, if (t < an.happyUntil) 1f else 0f, 18f, dt)
 
-    // Natural blinking (more often while listening).
-    if (t >= an.nextBlink && an.happyEyes < 0.1f) {
+    // Natural blinking (more often while listening), sometimes a double blink.
+    if (t >= an.nextBlink) {
         an.blinkStart = t
         an.doubleBlink = an.rnd.nextFloat() < 0.2f
-        val gap = if (phase == Phase.LISTENING) 2.2f else 3.4f
+        val gap = if (phase == Phase.LISTENING) 2.2f else 3.2f
         an.nextBlink = t + gap + an.rnd.nextFloat() * 2.6f
     }
     val bt = t - an.blinkStart
     an.eyesClosed = blinkCurve(bt) + if (an.doubleBlink) blinkCurve(bt - 0.24f) else 0f
+    if (t < an.happyUntil) an.eyesClosed = 1f
 
-    // Head: gentle idle drift + mood pose + nods with the voice.
+    // Head: gentle idle drift + mood + phase + talking rhythm.
     val moodTilt = when (mood) {
-        "shy" -> 1.3f
-        "love" -> 1.0f
-        "playful" -> -0.9f
-        "thinking" -> -1.2f
-        "sad" -> -0.5f
+        "shy" -> 1.6f
+        "love" -> 1.2f
+        "playful" -> -1.1f
+        "thinking", "curious" -> -1.3f
+        "sad" -> -0.6f
         else -> 0f
     }
     val phaseTilt = when (phase) {
-        Phase.LISTENING -> 0.9f
-        Phase.THINKING -> -1.1f
+        Phase.LISTENING -> 1.4f
+        Phase.THINKING -> -1.2f
         else -> 0f
     }
-    val idle = sin(t * 0.9f) * 0.45f + sin(t * 0.37f + 1f) * 0.35f
-    val talk = if (speaking) (an.mouthOpen - 0.35f) * 0.7f + sin(t * 2.3f) * 0.25f else 0f
-    an.tilt = an.approach(an.tilt, (idle + moodTilt + phaseTilt + talk).coerceIn(-1.6f, 1.6f), 3.5f, dt)
+    val idle = sin(t * 0.83f) * 0.55f + sin(t * 0.31f + 1f) * 0.45f
+    val talk = if (speaking) sin(t * 1.9f) * 0.6f * (0.4f + an.energy) else 0f
+    an.tilt = an.approach(an.tilt, (idle + moodTilt + phaseTilt + talk).coerceIn(-2.6f, 2.6f), 2.6f, dt)
+    val sideTarget = sin(t * 0.47f) * 0.6f + if (speaking) sin(t * 1.3f + 0.7f) * 0.9f * (0.3f + an.energy) else 0f
+    an.headX = an.approach(an.headX, sideTarget, 2.2f, dt)
     val nodTarget = when {
-        speaking -> an.mouthOpen * 6f - 1f
-        phase == Phase.THINKING -> -5f
-        phase == Phase.LISTENING -> 3f + mic * 3f
-        mood == "sad" -> 5f
-        else -> sin(t * 0.7f) * 1.5f
+        speaking -> 1.2f + an.energy * 2.4f
+        phase == Phase.THINKING -> -2.5f
+        phase == Phase.LISTENING -> 1.6f
+        mood == "sad" -> 2.5f
+        else -> sin(t * 0.7f) * 0.8f
     }
-    an.nod = an.approach(an.nod, nodTarget, 9f, dt)
+    an.nod = an.approach(an.nod, nodTarget, 4f, dt)
+
+    // Hair lags behind the head (spring with a little overshoot).
+    an.hairTiltV += ((an.tilt - an.hairTilt) * 55f - an.hairTiltV * 6.5f) * dt
+    an.hairTilt += an.hairTiltV * dt
+    an.hairXV += ((an.headX - an.hairX) * 55f - an.hairXV * 6.5f) * dt
+    an.hairX += an.hairXV * dt
+    val nodNow = an.nod + an.kick
+    an.hairNodV += ((nodNow - an.hairNod) * 55f - an.hairNodV * 6.5f) * dt
+    an.hairNod += an.hairNodV * dt
 
     // A little hop (spring) for excitement / surprise.
-    an.bounceV += (-an.bounce * 220f - an.bounceV * 14f) * dt
+    an.bounceV += (-an.bounce * 200f - an.bounceV * 14f) * dt
     an.bounce += an.bounceV * dt
 
-    // Camera: slow drift, leans in when she listens or talks.
-    // Never below 1: the picture must always cover the whole screen.
+    // Camera: slow drift, leans in a little when she listens or talks.
     val zoomTarget = 1f + 0.006f * (1f + sin(t * 0.11f)) + when (phase) {
-        Phase.LISTENING -> 0.035f
-        Phase.SPEAKING -> 0.02f
+        Phase.LISTENING -> 0.03f
+        Phase.SPEAKING -> 0.018f
         Phase.THINKING -> 0.01f
         Phase.IDLE -> 0f
     }
-    an.zoom = an.approach(an.zoom, zoomTarget, 1.2f, dt)
+    an.zoom = an.approach(an.zoom, zoomTarget, 1.1f, dt)
 
     val blushTarget = when (mood) {
         "love" -> 0.6f
         "shy", "embarrassed" -> 0.55f
-        "happy", "laughing", "excited", "playful" -> 0.3f
-        else -> 0.14f
+        else -> 0.0f
     }
     an.blush = an.approach(an.blush, blushTarget, 2f, dt)
     an.tint = an.approach(an.tint, if (mood == "sad") 1f else 0f, 1.5f, dt)
@@ -318,90 +321,128 @@ private fun blinkCurve(x: Float): Float = when {
     else -> 0f
 }
 
-private fun DrawScope.drawMarin(a: StageArt, an: Animator, mood: String, am: Float) {
-    val t = an.t
-    val cw = size.width
-    val ch = size.height
-    val s = max(cw / Rig.W, ch / Rig.H) * max(1f, an.zoom)
-    // Keep her face centred horizontally and in the upper third of the screen
-    // (safe clamping: the allowed range can never be empty).
-    val ox = safeClamp(cw / 2f - Rig.FACE_X * s, cw - Rig.W * s, 0f)
-    val oy = safeClamp(ch * 0.34f - Rig.FACE_Y * s, ch - Rig.H * s, 0f)
-    val sway = sin(t * 0.55f) * 0.35f + sin(t * 0.23f) * 0.2f
-    val breath = 1f + 0.0055f * sin(t * 1.55f)
-    val bottom = Offset(Rig.W / 2f, Rig.H)
-
-    withTransform({
-        translate(ox, oy + an.bounce * s)
-        scale(s, s, Offset.Zero)
-        rotate(sway, bottom)
-        scale(1f, breath, bottom)
-    }) {
-        drawImage(a.base, alpha = am)
-        withTransform({
-            rotate(an.tilt, Rig.NECK)
-            translate(0f, an.nod)
-        }) {
-            drawImage(a.head, Rig.HEAD_TOP_LEFT, alpha = am)
-
-            // Cheek blush.
-            val pulse = 0.04f * sin(t * 2.1f)
-            for (c in listOf(Rig.CHEEK_L, Rig.CHEEK_R)) {
-                drawCircle(
-                    Brush.radialGradient(
-                        listOf(Color(0xFFFF6F8E).copy(alpha = (an.blush + pulse).coerceIn(0f, 0.8f) * am), Color.Transparent),
-                        center = c, radius = 62f,
-                    ),
-                    radius = 62f, center = c,
-                )
-            }
-
-            // Mouth that follows her voice.
-            if (an.mouthAlpha > 0.01f) {
-                drawImage(a.mouthClean, Rig.MOUTH_CLEAN_TOP_LEFT, alpha = an.mouthAlpha * am)
-                drawMouth(an.mouthOpen, an.mouthWide, an.mouthAlpha * am, mood)
-            }
-
-            // Eyes: blink and happy eyes.
-            if (an.happyEyes > 0.02f) drawImage(a.eyesHappy, Rig.EYES_TOP_LEFT, alpha = an.happyEyes.coerceIn(0f, 1f) * am)
-            val closed = an.eyesClosed.coerceIn(0f, 1f) * (1f - an.happyEyes)
-            if (closed > 0.45f) drawImage(a.eyesClosed, Rig.EYES_TOP_LEFT, alpha = am)
-        }
-    }
+private fun smooth01(x: Float): Float {
+    val v = x.coerceIn(0f, 1f)
+    return v * v * (3f - 2f * v)
 }
 
-/** One of the expression poses, with blinking and a mouth that follows her voice. */
-private fun DrawScope.drawPose(p: PoseArt, an: Animator, mood: String, am: Float) {
+/**
+ * One pose, alive: the picture is drawn through a soft mesh so her head tilts and
+ * nods, her body breathes and sways, and only her hair swings (a little after her
+ * head moves). Blinks and the talking mouth ride on the head.
+ */
+private fun DrawScope.drawPose(p: PoseArt, an: Animator, am: Float, place: Place) {
     val sp = p.spec
     val t = an.t
     val cw = size.width
     val ch = size.height
-    val s = max(cw / sp.w, ch / sp.h) * max(1f, an.zoom)
-    val ox = safeClamp(cw / 2f - sp.faceX * s, cw - sp.w * s, 0f)
-    val oy = safeClamp(ch * 0.36f - sp.faceY * s, ch - sp.h * s, 0f)
-    // The room stays still; only her body breathes and her head moves.
-    val breath = 1f + 0.0025f * sin(t * 1.55f)
-    val bottom = Offset(sp.w / 2f, sp.h)
-    val neck = Offset(sp.faceX, sp.faceY + sp.w * 0.32f)
+    val e = sp.faceUnit
+    val s = place.u / e
+    val ox = place.x - sp.faceX * s
+    val oy = place.y - sp.faceY * s + an.bounce * place.u * 0.0035f
+    val w = sp.w
+    val h = sp.h
+
+    // Fill above / below the picture (some sheets are shorter than a phone screen).
+    val iw = p.image.width
+    val ih = p.image.height
+    if (oy > 0.5f) {
+        drawImage(
+            p.image, srcOffset = IntOffset(0, 0), srcSize = IntSize(iw, 2),
+            dstOffset = IntOffset(ox.toInt(), 0), dstSize = IntSize(ceil(w * s).toInt() + 1, ceil(oy).toInt() + 2), alpha = am,
+        )
+    }
+    val bottom = oy + h * s
+    if (bottom < ch) {
+        drawImage(
+            p.image, srcOffset = IntOffset(0, ih - 2), srcSize = IntSize(iw, 2),
+            dstOffset = IntOffset(ox.toInt(), bottom.toInt() - 2), dstSize = IntSize(ceil(w * s).toInt() + 1, ceil(ch - bottom).toInt() + 4), alpha = am,
+        )
+    }
+
+    // ---- motion parameters (picture pixels) ----
+    val fx = sp.faceX
+    val fy = sp.faceY
+    val px = fx
+    val py = fy + 1.45f * e
+    val nodPx = (an.nod + an.kick) * 0.012f * e
+    val sidePx = an.headX * 0.03f * e
+    val th = an.tilt * (PI.toFloat() / 180f)
+    val cs = cos(th)
+    val sn = sin(th)
+    val hth = an.hairTilt * (PI.toFloat() / 180f)
+    val hcs = cos(hth)
+    val hsn = sin(hth)
+    val hNod = an.hairNod * 0.012f * e
+    val hSide = an.hairX * 0.03f * e
+    val breath = e * (0.010f * (0.5f + 0.5f * sin(t * 1.45f)) + 0.006f * an.energy)
+    val bodySway = e * (0.012f * sin(t * 0.43f) + 0.008f * an.headX)
+    val swayAmp = e * (0.028f + 0.03f * an.energy)
+    val hairTop = fy + 0.1f * e
+    val hairSpan = max(1f, h - hairTop)
+    val bodyTop = fy + 2f * e
+    val bodySpan = max(1f, h - bodyTop)
+
+    val mx = PoseBank.MESH_X
+    val my = PoseBank.MESH_Y
+    val v = an.verts
+    var k = 0
+    for (j in 0..my) {
+        val y = h * j / my
+        val g = ((y - hairTop) / hairSpan).coerceIn(0f, 1f)
+        val below = smooth01((y - hairTop) / (1.2f * e))
+        val up = smooth01((h - y) / bodySpan)
+        val swayY = swayAmp * g.pow(1.3f) * (sin(t * 1.25f + y / e * 0.9f) + 0.45f * sin(t * 2.05f + y / e * 1.7f + 1f))
+        for (i in 0..mx) {
+            val x = w * i / mx
+            // head weight: 1 on the head, fading out around it
+            val ex = (x - fx) / (1.35f * e)
+            val ey = (y - (fy - 0.15f * e)) / (1.75f * e)
+            val wh = smooth01((1.12f - sqrt(ex * ex + ey * ey)) / 0.3f)
+            val rx = x - px
+            val ry = y - py
+            val hdx = cs * rx - sn * ry + px - x + sidePx
+            val hdy = sn * rx + cs * ry + py - y + nodPx
+            var dx = wh * hdx
+            var dy = wh * hdy
+            val hw = p.hair[i + j * (mx + 1)] * below
+            if (hw > 0.01f) {
+                val ldx = hcs * rx - hsn * ry + px - x + hSide
+                val ldy = hsn * rx + hcs * ry + py - y + hNod
+                val follow = 1f - 0.55f * g
+                dx += (1f - wh) * hw * (ldx * follow + swayY * (0.7f + 0.3f * (if (x < fx) -1f else 1f) * sin(t * 0.7f)))
+                dy += (1f - wh) * hw * (ldy * follow)
+            }
+            dy -= breath * up
+            dx += bodySway * up
+            if (i == 0 || i == mx) dx = 0f
+            if (j == 0 || j == my) dy = 0f
+            v[k++] = x + dx
+            v[k++] = y + dy
+        }
+    }
 
     withTransform({
-        translate(ox, oy + an.bounce * s * 0.5f)
+        translate(ox, oy)
         scale(s, s, Offset.Zero)
-        scale(1f, breath, bottom)
     }) {
-        drawImage(p.image, alpha = am)
+        drawIntoCanvas { c ->
+            an.paint.alpha = (am * 255f).toInt().coerceIn(0, 255)
+            c.nativeCanvas.drawBitmapMesh(p.bitmap, mx, my, v, 0, null, 0, an.paint)
+        }
+        // Face details move exactly like the face in the mesh.
         withTransform({
-            rotate(an.tilt * 0.9f, neck)
-            translate(0f, an.nod * 0.6f)
+            translate(sidePx + bodySway, nodPx - breath)
+            rotate(an.tilt, Offset(px, py))
         }) {
-            p.head?.let { drawImage(it, Offset(p.headX, p.headY), alpha = am) }
             val ma = an.mouthAlpha * am
             val cut = p.cut
             if (ma > 0.01f && sp.squash && p.clean != null && cut != null) {
-                // Her own open mouth, opened and closed with the voice.
+                // Her own drawn mouth, opened and closed with the voice.
                 drawImage(p.clean, Offset(sp.cleanX, sp.cleanY), alpha = ma)
-                val f = 0.16f + 0.84f * an.mouthOpen
-                withTransform({ scale(1f + 0.08f * (an.mouthWide - 0.4f), f, Offset(sp.mouthX, sp.mouthTop)) }) {
+                val f = sp.openMin + (sp.openMax - sp.openMin) * an.mouthOpen
+                val sx = 1f + 0.35f * max(0f, f - 1f) + 0.08f * (an.mouthWide - 0.4f)
+                withTransform({ scale(sx, f, Offset(sp.mouthX, sp.mouthTop)) }) {
                     drawImage(cut, Offset(sp.cutX, sp.cutY), alpha = ma)
                 }
             } else if (ma > 0.01f && p.lips != null && sp.lineY != null) {
@@ -409,6 +450,17 @@ private fun DrawScope.drawPose(p: PoseArt, an: Animator, mood: String, am: Float
                 drawLipsMesh(p, an.mouthOpen * an.mouthAlpha, an.mouthWide, am)
             } else if (ma > 0.01f && sp.hasMouth && sp.mouthW > 0f) {
                 drawInnerMouth(an.mouthOpen, an.mouthWide, ma, Offset(sp.mouthX, sp.mouthY), sp.mouthRot, sp.mouthW)
+            }
+            // Blush that comes and goes with her mood.
+            if (an.blush > 0.02f) {
+                for (side in listOf(-1f, 1f)) {
+                    val c = Offset(fx + side * 0.62f * e, fy + 0.42f * e)
+                    val r = 0.32f * e
+                    drawCircle(
+                        Brush.radialGradient(listOf(Color(0xFFFF6F8E).copy(alpha = an.blush * 0.55f * am), Color.Transparent), center = c, radius = r),
+                        radius = r, center = c,
+                    )
+                }
             }
             val blink = p.blink
             // A real blink is quick: show it fully closed or not at all (no see-through eyes).
@@ -575,75 +627,6 @@ private fun DrawScope.drawAtmosphere(an: Animator, phase: Phase) {
     }
     // Vignette so the controls stay readable.
     drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.45f), 0.16f to Color.Transparent, 0.62f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.78f)))
-}
-
-/** Anime-style mouth drawn at the lips' position, shaped by the sound. */
-private fun DrawScope.drawMouth(
-    open: Float,
-    wide: Float,
-    alpha: Float,
-    mood: String,
-    at: Offset = Rig.MOUTH,
-    rot: Float = Rig.MOUTH_ROT,
-    scale: Float = 1f,
-) {
-    val outline = Color(0xFF3E1A1C)
-    withTransform({
-        translate(at.x, at.y)
-        rotate(rot, Offset.Zero)
-        scale(scale, scale, Offset.Zero)
-    }) {
-        if (open < 0.07f) {
-            val smile = if (mood in setOf("happy", "excited", "playful", "love", "shy")) 4.5f else 2.5f
-            val p = Path().apply {
-                moveTo(-15f, -0.5f)
-                quadraticBezierTo(0f, smile * 2f, 15f, -0.5f)
-            }
-            drawPath(p, Color(0xFF461C1E), alpha = alpha, style = Stroke(width = 3.2f, cap = StrokeCap.Round))
-            return@withTransform
-        }
-        val w = 40f + 16f * wide - 8f * (1f - wide) * open
-        val h = 3f + 30f * open * (1f - 0.3f * wide)
-        val lift = -h * 0.18f - 1.5f
-        val top = Path().apply {
-            moveTo(-w / 2, 0f)
-            cubicTo(-w * 0.25f, lift, w * 0.25f, lift, w / 2, 0f)
-        }
-        val shape = Path().apply {
-            moveTo(-w / 2, 0f)
-            cubicTo(-w * 0.25f, lift, w * 0.25f, lift, w / 2, 0f)
-            cubicTo(w * 0.42f, h * 1.15f, -w * 0.42f, h * 1.15f, -w / 2, 0f)
-            close()
-        }
-        drawPath(shape, Color(0xFF7A2A34), alpha = alpha)
-        clipPath(shape) {
-            val tw = w * 0.62f
-            val tongue = Path().apply {
-                moveTo(-tw / 2, h * 0.95f)
-                cubicTo(-tw / 2, h * 0.35f, tw / 2, h * 0.35f, tw / 2, h * 0.95f)
-                lineTo(tw / 2, h * 1.3f)
-                lineTo(-tw / 2, h * 1.3f)
-                close()
-            }
-            drawPath(tongue, Color(0xFFE6788A), alpha = alpha)
-            if (open > 0.45f && wide > 0.3f) {
-                val teeth = Path().apply {
-                    moveTo(-w * 0.42f, -0.5f)
-                    cubicTo(-w * 0.2f, h * 0.22f, w * 0.2f, h * 0.22f, w * 0.42f, -0.5f)
-                    lineTo(w * 0.42f, -4f)
-                    lineTo(-w * 0.42f, -4f)
-                    close()
-                }
-                drawPath(teeth, Color(0xFFFAF6F2), alpha = alpha)
-            }
-        }
-        val bottom = Path().apply {
-            moveTo(w / 2, 0f)
-            cubicTo(w * 0.42f, h * 1.15f, -w * 0.42f, h * 1.15f, -w / 2, 0f)
-        }
-        drawPath(bottom, Color(0xFF6E2D30), alpha = alpha * 0.9f, style = Stroke(width = 1.8f, cap = StrokeCap.Round))
-        drawPath(top, outline, alpha = alpha, style = Stroke(width = 3.4f, cap = StrokeCap.Round))
-    }
 }
 
 private fun DrawScope.drawEffects(an: Animator, phase: Phase, mood: String, dt: Float) {

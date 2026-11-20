@@ -18,9 +18,19 @@ internal data class PoseSpec(
     val image: Int,
     val w: Float,
     val h: Float,
+    /** Point between her eyes. */
     val faceX: Float,
     val faceY: Float,
     val mouthScale: Float = 1f,
+    /** Size of her face (eye distance) in this picture, so every pose shows her face equally big. */
+    val unit: Float = 0f,
+    /** False = this pose can't move its mouth (profile etc.), so it's never used while she talks. */
+    val talk: Boolean = true,
+    /** How far her own drawn mouth closes / opens while she talks (1 = as drawn). */
+    val openMin: Float = 0.16f,
+    val openMax: Float = 1f,
+    /** Hair on a 13 × 21 grid (digits 0–9), so only the hair sways. */
+    val hair: String? = null,
     val blink: Int = 0,
     val blinkX: Float = 0f,
     val blinkY: Float = 0f,
@@ -45,19 +55,22 @@ internal data class PoseSpec(
     val lineY: FloatArray? = null,
     val smileL: Float = 0.1f,
     val smileR: Float = 0.9f,
-)
+) {
+    /** Face size used for layout (falls back to a guess from the picture width). */
+    val faceUnit: Float get() = if (unit > 0f) unit else w * 0.3f
+}
 
 internal class PoseArt(
     val spec: PoseSpec,
     val image: ImageBitmap,
+    /** Same picture for the mesh warp (hair sway, breathing, head motion). */
+    val bitmap: Bitmap,
     val blink: ImageBitmap?,
     val clean: ImageBitmap?,
     val cut: ImageBitmap?,
     val lips: ImageBitmap?,
-    /** The head cut out with soft edges, so only the head tilts and nods. */
-    val head: ImageBitmap?,
-    val headX: Float,
-    val headY: Float,
+    /** Hair weight (0..1) at each mesh vertex. */
+    val hair: FloatArray,
 )
 
 /** Loads pose pictures in the background and keeps only a few in memory. */
@@ -68,12 +81,14 @@ internal class PoseBank(private val context: Context, poses: List<PoseSpec>) {
     private val order = ArrayDeque<String>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    fun has(id: String) = id == BASE || loaded.containsKey(id)
+    fun has(id: String) = loaded.containsKey(id)
 
     fun get(id: String): PoseArt? = loaded[id]
 
+    fun spec(id: String): PoseSpec? = specs[id]
+
     fun request(id: String) {
-        if (id == BASE || loaded.containsKey(id) || !specs.containsKey(id) || !loading.add(id)) return
+        if (loaded.containsKey(id) || !specs.containsKey(id) || !loading.add(id)) return
         scope.launch {
             try {
                 val art = load(specs.getValue(id))
@@ -92,7 +107,6 @@ internal class PoseBank(private val context: Context, poses: List<PoseSpec>) {
     }
 
     fun touch(id: String) {
-        if (id == BASE) return
         synchronized(order) {
             if (order.remove(id)) order.addLast(id)
         }
@@ -105,53 +119,36 @@ internal class PoseBank(private val context: Context, poses: List<PoseSpec>) {
         }
         fun bmp(id: Int) = if (id == 0) null else BitmapFactory.decodeResource(context.resources, id, opts)?.asImageBitmap()
         val full = BitmapFactory.decodeResource(context.resources, s.image, opts)
-        // Soft-edged head layer around the face.
-        val cx = s.faceX
-        val cy = s.faceY - s.w * 0.04f
-        val rx = s.w * 0.36f
-        val ry = s.w * 0.45f
-        val x0 = (cx - rx).toInt().coerceIn(0, full.width - 1)
-        val y0 = (cy - ry).toInt().coerceIn(0, full.height - 1)
-        val x1 = (cx + rx).toInt().coerceIn(x0 + 1, full.width)
-        val y1 = (cy + ry).toInt().coerceIn(y0 + 1, full.height)
-        val hw = x1 - x0
-        val hh = y1 - y0
-        val px = IntArray(hw * hh)
-        full.getPixels(px, 0, hw, x0, y0, hw, hh)
-        for (j in 0 until hh) {
-            val dy = (y0 + j - cy) / ry
-            for (i in 0 until hw) {
-                val dx = (x0 + i - cx) / rx
-                val d = kotlin.math.sqrt(dx * dx + dy * dy)
-                val a = ((1.0f - d) / 0.24f).coerceIn(0f, 1f)
-                val sm = a * a * (3 - 2 * a)
-                val k = j * hw + i
-                px[k] = ((sm * 255).toInt() shl 24) or (px[k] and 0x00FFFFFF)
-            }
+        val n = (MESH_X + 1) * (MESH_Y + 1)
+        val hair = FloatArray(n) { i ->
+            val c = s.hair?.getOrNull(i)
+            if (c == null || c !in '0'..'9') 0f else (c - '0') / 9f
         }
-        val head = Bitmap.createBitmap(px, hw, hh, Bitmap.Config.ARGB_8888)
-        return PoseArt(
-            s, full.asImageBitmap(), bmp(s.blink), bmp(s.clean), bmp(s.cut), bmp(s.lips),
-            head.asImageBitmap(), x0.toFloat(), y0.toFloat(),
-        )
+        return PoseArt(s, full.asImageBitmap(), full, bmp(s.blink), bmp(s.clean), bmp(s.cut), bmp(s.lips), hair)
     }
 
     companion object {
-        const val BASE = "base"
-        private const val MAX_LOADED = 5
+        private const val MAX_LOADED = 6
+        const val MESH_X = 12
+        const val MESH_Y = 20
     }
 }
 
 /**
- * Chooses which picture of Marin to show: it follows her mood and what she is
- * doing, varies the pose during long replies, and cross-fades between them.
+ * Chooses which picture of her to show: it follows her mood and what she is
+ * doing, gestures during long replies (changing at natural pauses), plays a
+ * little "turn around" when she appears, waves while greeting, and keeps a
+ * smooth face-matched cross-fade between pictures.
  */
 internal class PoseDirector(private val character: Character) {
-    var current = character.basePose
+    var current = character.introPoses.firstOrNull() ?: character.basePose
         private set
     var previous: String? = null
         private set
+    /** 0 → 1 while a new pose fades in (eased). */
     var fade = 1f
+        private set
+    var fadeSeconds = FADE_SECONDS
         private set
     /** Set to true for one frame when a new pose starts (for a little hop). */
     var justSwitched = false
@@ -163,15 +160,69 @@ internal class PoseDirector(private val character: Character) {
     private var index = 0
     private var pending: String? = null
     private var glanceUntil = 0f
-    private var nextGlance = 22f
-    private val rnd = Random(11)
+    private var nextGlance = 16f
+    private var nextGesture = 5f
+    private var introStep = 0
+    private var introDone = character.introPoses.isEmpty()
+    private var greeted = false
+    private var greetStep = -1
+    private val rnd = Random(System.nanoTime())
 
-    fun update(t: Float, dt: Float, phase: Phase, mood: String, bank: PoseBank) {
+    private fun speaks(bank: PoseBank, id: String) = bank.spec(id)?.talk != false
+
+    fun update(t: Float, dt: Float, phase: Phase, mood: String, mouthOpen: Float, bank: PoseBank) {
         justSwitched = false
-        fade = (fade + dt / FADE_SECONDS).coerceAtMost(1f)
+        fade = (fade + dt / fadeSeconds).coerceAtMost(1f)
         if (fade >= 1f) previous = null
 
-        val list = choices(phase, mood)
+        // 1. When she first appears: she turns around towards you.
+        if (!introDone) {
+            val seq = character.introPoses
+            seq.forEach { bank.request(it) }
+            val hold = INTRO_HOLD.getOrElse(introStep) { 1f }
+            if (phase == Phase.LISTENING || phase == Phase.THINKING) {
+                introDone = true
+            } else if (fade >= 1f && t - since > hold) {
+                introStep++
+                if (introStep < seq.size) switchTo(seq[introStep], t, bank, 0.42f) else introDone = true
+            }
+            pending?.let { if (bank.has(it)) switchTo(it, t, bank, 0.42f) }
+            if (!introDone) {
+                bank.touch(current)
+                return
+            }
+        }
+
+        // 2. The first time she speaks: a little wave.
+        if (phase == Phase.SPEAKING && !greeted && character.greetPoses.isNotEmpty()) {
+            greeted = true
+            greetStep = 0
+            lastMood = mood
+            lastPhase = phase
+            switchTo(character.greetPoses[0], t, bank, 0.35f)
+        }
+        if (greetStep >= 0) {
+            val seq = character.greetPoses
+            seq.forEach { bank.request(it) }
+            if (phase != Phase.SPEAKING) {
+                greetStep = -1
+            } else if (t - since > 1.1f && fade >= 1f) {
+                greetStep++
+                if (greetStep < seq.size) {
+                    switchTo(seq[greetStep], t, bank, 0.4f)
+                } else {
+                    greetStep = -1
+                    lastMood = "" // fall through to her mood pose
+                }
+            }
+            if (greetStep >= 0) {
+                pending?.let { if (bank.has(it)) switchTo(it, t, bank, 0.4f) }
+                bank.touch(current)
+                return
+            }
+        }
+
+        val list = choices(phase, mood, bank)
         list.forEach { bank.request(it) } // warm up the pictures we may need soon
 
         val changed = mood != lastMood || phase != lastPhase
@@ -179,28 +230,42 @@ internal class PoseDirector(private val character: Character) {
             lastMood = mood
             lastPhase = phase
             index = rnd.nextInt(list.size)
-            switchTo(list[index], t, bank)
-        } else if (phase == Phase.SPEAKING && list.size > 1 && t - since > 6.5f) {
-            // Long reply in the same mood: change pose now and then, like natural gestures.
-            index++
-            switchTo(list[index % list.size], t, bank)
-        } else if (phase == Phase.IDLE) {
-            val home = list.first()
-            if (t > nextGlance && current == home && character.glancePoses.isNotEmpty()) {
-                // Every so often she glances away or smiles to herself.
-                val g = character.glancePoses[rnd.nextInt(character.glancePoses.size)]
-                glanceUntil = t + 2.2f + rnd.nextFloat() * 1.5f
-                nextGlance = t + 18f + rnd.nextFloat() * 20f
-                switchTo(g, t, bank)
-            } else if (current != home && t > glanceUntil && t - since > 3f) {
-                switchTo(home, t, bank)
+            nextGesture = t + 4.5f + rnd.nextFloat() * 3f
+            // A speaking pose must be able to move its mouth.
+            switchTo(list[index], t, bank, if (phase == Phase.SPEAKING) 0.38f else FADE_SECONDS)
+        } else when (phase) {
+            Phase.SPEAKING -> if (list.size > 1 && t > nextGesture && (mouthOpen < 0.12f || t > nextGesture + 4f)) {
+                // Long reply: change gesture at a little pause between words, like a real person.
+                index++
+                nextGesture = t + 4.5f + rnd.nextFloat() * 3.5f
+                switchTo(list[index % list.size], t, bank, 0.5f)
+            }
+            Phase.THINKING -> if (list.size > 1 && t - since > 2.3f) {
+                index++
+                switchTo(list[index % list.size], t, bank, 0.7f)
+            }
+            Phase.LISTENING -> if (list.size > 1 && t - since > 7f) {
+                index++
+                switchTo(list[index % list.size], t, bank, 0.8f)
+            }
+            Phase.IDLE -> {
+                val home = list.first()
+                if (t > nextGlance && current == home && character.glancePoses.isNotEmpty()) {
+                    // Every so often she glances away, smiles to herself or plays with her hair.
+                    val g = character.glancePoses[rnd.nextInt(character.glancePoses.size)]
+                    glanceUntil = t + 2.4f + rnd.nextFloat() * 2f
+                    nextGlance = t + 14f + rnd.nextFloat() * 16f
+                    switchTo(g, t, bank, 0.7f)
+                } else if (current != home && t > glanceUntil && t - since > 2.5f) {
+                    switchTo(home, t, bank, 0.75f)
+                }
             }
         }
-        pending?.let { if (bank.has(it)) switchTo(it, t, bank) }
+        pending?.let { if (bank.has(it)) switchTo(it, t, bank, fadeSeconds) }
         bank.touch(current)
     }
 
-    private fun switchTo(id: String, t: Float, bank: PoseBank) {
+    private fun switchTo(id: String, t: Float, bank: PoseBank, seconds: Float) {
         if (id == current) {
             pending = null
             return
@@ -211,25 +276,33 @@ internal class PoseDirector(private val character: Character) {
             return
         }
         pending = null
-        previous = current
+        // If a fade is still running, start the new one from what's on screen now.
+        previous = if (fade < 0.5f && previous != null) previous else current
         current = id
         fade = 0f
+        fadeSeconds = seconds
         since = t
         justSwitched = true
     }
 
-    private fun choices(phase: Phase, mood: String): List<String> = when (phase) {
-        Phase.THINKING -> character.thinkingPoses
-        Phase.LISTENING -> character.listeningPoses
-        Phase.IDLE -> when (mood) {
-            "sad" -> character.moodPoses["sad"] ?: listOf(character.basePose)
-            "shy", "love" -> listOf(character.moodPoses[mood]?.first() ?: character.basePose)
-            else -> listOf(character.basePose)
+    private fun choices(phase: Phase, mood: String, bank: PoseBank): List<String> {
+        val raw = when (phase) {
+            Phase.THINKING -> character.thinkingPoses
+            Phase.LISTENING -> character.listeningPoses
+            Phase.IDLE -> when (mood) {
+                "sad" -> listOf(character.moodPoses["sad"]?.first() ?: character.basePose)
+                "shy", "love", "embarrassed" -> listOf(character.moodPoses[mood]?.first() ?: character.basePose)
+                else -> listOf(character.basePose)
+            }
+            Phase.SPEAKING -> character.moodPoses[mood] ?: character.moodPoses["calm"] ?: listOf(character.basePose)
         }
-        Phase.SPEAKING -> character.moodPoses[mood] ?: listOf(character.basePose)
+        if (phase != Phase.SPEAKING) return raw
+        val talking = raw.filter { speaks(bank, it) }
+        return talking.ifEmpty { listOf(character.basePose) }
     }
 
     companion object {
-        private const val FADE_SECONDS = 0.32f
+        private const val FADE_SECONDS = 0.55f
+        private val INTRO_HOLD = floatArrayOf(0.9f, 0.32f, 0.32f, 1.2f)
     }
 }

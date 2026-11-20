@@ -29,9 +29,11 @@ internal data class Character(
     val rateShift: Float,
     /** Default voice on the user's Gemini voice server. */
     val serverVoice: String = "Leda",
-) {
-    val hasRiggedBase: Boolean get() = basePose == PoseBank.BASE
-}
+    /** Played once when she appears (e.g. turning around towards you). */
+    val introPoses: List<String> = emptyList(),
+    /** Played at the start of her first reply (a wave). */
+    val greetPoses: List<String> = emptyList(),
+)
 
 internal object Characters {
     val MARIN = Character(
@@ -47,25 +49,27 @@ About you: you're a 20-year-old university student and a passionate cosplayer. Y
         greetingBack = "%s! তুমি এসেছ! আজ কেমন আছ?",
         accent = Color(0xFFFF7EB0),
         poses = MARIN_POSES,
-        basePose = PoseBank.BASE,
+        basePose = "m5_5",
         moodPoses = mapOf(
-            "calm" to listOf(PoseBank.BASE, "a1"),
-            "happy" to listOf("a2", PoseBank.BASE, "b2"),
-            "laughing" to listOf("a5", "b2"),
-            "excited" to listOf("b2", "a5"),
-            "playful" to listOf("b4", "a5"),
-            "shy" to listOf("b1", "a2"),
-            "love" to listOf("a2", "b1"),
-            "thinking" to listOf("b5", "a3"),
-            "curious" to listOf("a3", "a1"),
-            "surprised" to listOf("a1", "b3"),
-            "embarrassed" to listOf("b3", "b1"),
-            "angry" to listOf("b3"),
-            "sad" to listOf("b1"),
+            "calm" to listOf("m5_6", "m5_5", "m3_1", "m2_5"),
+            "happy" to listOf("m5_6", "m3_3", "m1_5", "m2_5", "m4_5", "m1_4"),
+            "laughing" to listOf("m3_4", "m1_6", "m2_5", "m1_5"),
+            "excited" to listOf("m3_3", "m1_5", "m4_5", "m3_4", "m2_4"),
+            "playful" to listOf("m4_6", "m2_4", "m2_6", "m4_5"),
+            "shy" to listOf("m5_3", "m5_2", "m5_1", "m2_2"),
+            "love" to listOf("m5_3", "m1_4", "m2_2", "m2_4"),
+            "thinking" to listOf("m4_2", "m4_1", "m4_5"),
+            "curious" to listOf("m3_2", "m4_4", "m2_3", "m4_5"),
+            "surprised" to listOf("m4_4", "m5_4", "m2_3", "m1_3"),
+            "embarrassed" to listOf("m5_2", "m5_1", "m5_3"),
+            "angry" to listOf("m4_2", "m4_1"),
+            "sad" to listOf("m2_1", "m4_2", "m5_1"),
         ),
-        thinkingPoses = listOf("b5", "a3"),
-        listeningPoses = listOf(PoseBank.BASE, "a1"),
-        glancePoses = listOf("a4", "a2"),
+        thinkingPoses = listOf("m4_2", "m4_3", "m4_1"),
+        listeningPoses = listOf("m3_1", "m5_4", "m2_3"),
+        glancePoses = listOf("m2_2", "m5_3", "m1_4", "m4_6"),
+        introPoses = listOf("m1_1", "m1_2", "m1_3", "m1_4"),
+        greetPoses = listOf("m3_6", "m3_5"),
         azureBangla = "bn-BD-NabanitaNeural",
         azureEnglish = "en-US-AvaNeural",
         pitchShift = 0f,
