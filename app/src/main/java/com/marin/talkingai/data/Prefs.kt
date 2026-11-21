@@ -156,6 +156,29 @@ class Prefs(context: Context) {
 
     fun setServerVoice(characterId: String, v: String) = put("server_voice_$characterId", v)
 
+    /** Use another service that speaks the Claude API instead of an Anthropic key. */
+    var useGateway: Boolean
+        get() = sp.getBoolean("use_gateway", false)
+        set(v) = sp.edit().putBoolean("use_gateway", v).apply()
+
+    var gatewayUrl: String
+        get() = str("gateway_url")
+        set(v) = put("gateway_url", v)
+
+    var gatewayKey: String
+        get() = str("gateway_key")
+        set(v) = put("gateway_key", v.replace(Regex("\\s+"), "").trim('"', '\''))
+
+    /** true = "Authorization: Bearer <key>", false = "x-api-key: <key>". */
+    var gatewayBearer: Boolean
+        get() = sp.getBoolean("gateway_bearer", false)
+        set(v) = sp.edit().putBoolean("gateway_bearer", v).apply()
+
+    /** Model name on the gateway ("" = the model chosen above). */
+    var gatewayModel: String
+        get() = str("gateway_model")
+        set(v) = put("gateway_model", v)
+
     /** Cartesia API key (sk_car_…). */
     var cartesiaKey: String
         get() = str("cartesia_key")

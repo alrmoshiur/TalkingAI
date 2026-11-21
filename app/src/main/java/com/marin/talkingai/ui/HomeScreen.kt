@@ -99,7 +99,7 @@ fun HomeScreen(vm: MarinViewModel) {
     fun hasMic() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     fun talk() {
-        if (vm.apiKey.isBlank()) {
+        if (!vm.brainReady) {
             vm.screen = Screen.SETTINGS
             return
         }
@@ -174,10 +174,10 @@ fun HomeScreen(vm: MarinViewModel) {
             AnimatedVisibility(visible = vm.notice.isNotBlank(), enter = fadeIn(), exit = fadeOut()) {
                 Caption(vm.notice, Color(0xFFFFC2C2))
             }
-            if (vm.apiKey.isNotBlank() && vm.azureKey.isBlank() && (vm.voice.phone.engineName == null || !vm.ears.available)) {
+            if (vm.brainReady && vm.azureKey.isBlank() && (vm.voice.phone.engineName == null || !vm.ears.available)) {
                 Caption("এই ফোনে Google ভয়েস সার্ভিস নেই — মারিনের কণ্ঠ ও শোনার জন্য ⚙️ Settings-এ ফ্রি Azure Speech key দিন", MarinGold)
             }
-            if (vm.apiKey.isBlank()) {
+            if (!vm.brainReady) {
                 Caption("শুরু করতে ⚙️ Settings-এ Claude API key দিন · Add your Claude API key in Settings to begin", MarinGold)
             }
 

@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.marin.talkingai.ai.Gateway
 import com.marin.talkingai.ai.MarinBrain
 import com.marin.talkingai.ai.MarinException
 import com.marin.talkingai.data.ChatMessage
@@ -71,6 +72,16 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
 
     // Settings mirrored as Compose state so the screens update live.
     var apiKey by mutableStateOf(prefs.apiKey)
+    // Another service that speaks the Claude API (used instead of an Anthropic key).
+    var useGateway by mutableStateOf(prefs.useGateway)
+    var gatewayUrl by mutableStateOf(prefs.gatewayUrl)
+    var gatewayKey by mutableStateOf(prefs.gatewayKey)
+    var gatewayBearer by mutableStateOf(prefs.gatewayBearer)
+    var gatewayModel by mutableStateOf(prefs.gatewayModel)
+
+    /** She has a brain to talk with: an Anthropic key or a gateway. */
+    val brainReady: Boolean
+        get() = if (useGateway) gatewayUrl.isNotBlank() && gatewayKey.isNotBlank() else apiKey.isNotBlank()
     var userName by mutableStateOf(prefs.userName)
     var replyLanguage by mutableStateOf(prefs.replyLanguage)
     var micLanguage by mutableStateOf(prefs.micLanguage)
@@ -107,7 +118,14 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     val daysTogether: Long
         get() = TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis() - prefs.firstMetAt) + 1
 
+    private fun applyGateway() {
+        brain.gateway = if (prefs.useGateway && prefs.gatewayUrl.isNotBlank() && prefs.gatewayKey.isNotBlank()) {
+            Gateway(prefs.gatewayUrl, prefs.gatewayKey, prefs.gatewayBearer, prefs.gatewayModel)
+        } else null
+    }
+
     init {
+        applyGateway()
         messages.addAll(store.loadMessages(character.id))
         memories.addAll(store.loadMemories())
         applyVoiceSettings()
@@ -704,7 +722,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
             }
             mood = "happy"
             lastReply = greeting
-            if (prefs.apiKey.isBlank()) stoppedByUser = true // don't open the mic before setup
+            if (!brainReady) stoppedByUser = true // don't open the mic before setup
             voice.speak(greeting, mood)
         }
     }
@@ -734,7 +752,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
 
     /** True when she should keep listening by herself. */
     private val handsFreeOn: Boolean
-        get() = autoListen && appVisible && screen == Screen.HOME && prefs.apiKey.isNotBlank() && hasMicPermission()
+        get() = autoListen && appVisible && screen == Screen.HOME && brainReady && hasMicPermission()
 
     /** You started talking while she was speaking: she stops and listens. */
     private fun onBargeIn(audio: ShortArray) {
@@ -1001,6 +1019,7 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     fun testApiKey() {
+        saveSettings()
         apiKey = Prefs.cleanKey(apiKey)
         keyTest = ""
         val key = apiKey
@@ -1022,6 +1041,14 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     fun saveSettings() {
         apiKey = Prefs.cleanKey(apiKey)
         prefs.apiKey = apiKey
+        prefs.useGateway = useGateway
+        prefs.gatewayUrl = Gateway.normalise(gatewayUrl)
+        gatewayUrl = prefs.gatewayUrl
+        prefs.gatewayKey = gatewayKey
+        gatewayKey = prefs.gatewayKey
+        prefs.gatewayBearer = gatewayBearer
+        prefs.gatewayModel = gatewayModel.trim()
+        applyGateway()
         prefs.userName = userName
         prefs.replyLanguage = replyLanguage
         prefs.micLanguage = micLanguage

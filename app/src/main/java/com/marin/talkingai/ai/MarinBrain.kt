@@ -34,19 +34,47 @@ class MarinException(message: String) : Exception(message)
  * Talks to Claude with Marin's personality, the user's memories and the recent
  * conversation, and pulls the [[remember: ...]] notes out of her answer.
  */
+/**
+ * Another service that speaks the Claude (Anthropic Messages) API, used instead of
+ * the user's own Anthropic key. [baseUrl] is the address without "/v1".
+ */
+data class Gateway(val baseUrl: String, val key: String, val bearer: Boolean, val model: String) {
+    companion object {
+        /** "https://x.y/", "https://x.y/v1", "x.y/v1/messages" → "https://x.y" */
+        fun normalise(url: String): String {
+            var u = url.trim().trimEnd('/')
+            if (u.isEmpty()) return u
+            if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://$u"
+            u = u.removeSuffix("/messages").trimEnd('/')
+            u = u.removeSuffix("/v1").trimEnd('/')
+            return u
+        }
+    }
+}
+
 class MarinBrain {
     private var client: AnthropicClient? = null
     private var clientKey: String? = null
 
+    /** When set, replies come through this gateway instead of api.anthropic.com. */
+    @Volatile var gateway: Gateway? = null
+
     private fun clientFor(apiKey: String): AnthropicClient {
-        if (client == null || clientKey != apiKey) {
-            client = AnthropicOkHttpClient.builder()
-                .apiKey(apiKey)
+        val g = gateway
+        val id = if (g != null) "gw|${g.baseUrl}|${g.bearer}|${g.key}" else "key|$apiKey"
+        if (client == null || clientKey != id) {
+            val b = AnthropicOkHttpClient.builder()
                 // A chat reply should never take minutes; fail fast and tell the user.
                 .timeout(java.time.Duration.ofSeconds(60))
                 .maxRetries(2)
-                .build()
-            clientKey = apiKey
+            if (g != null) {
+                b.baseUrl(g.baseUrl)
+                if (g.bearer) b.authToken(g.key) else b.apiKey(g.key)
+            } else {
+                b.apiKey(apiKey)
+            }
+            client = b.build()
+            clientKey = id
         }
         return client!!
     }
@@ -64,21 +92,24 @@ class MarinBrain {
         onSentence: ((String) -> Unit)? = null,
         persona: String = DEFAULT_PERSONA,
     ): MarinReply {
-        if (apiKey.isBlank()) throw MarinException("API key নেই। Settings-এ গিয়ে Claude API key দিন।\nNo API key yet — add it in Settings.")
+        val g = gateway
+        if (g == null && apiKey.isBlank()) throw MarinException("API key নেই। Settings-এ গিয়ে Claude API key দিন।\nNo API key yet — add it in Settings.")
+        val model = if (g != null && g.model.isNotBlank()) g.model else model
 
         val builder = MessageCreateParams.builder()
             .model(model)
             // Replies are short; a small cap also limits the cost of any runaway answer.
-            .maxTokens(if (isHaiku(model)) 1500L else 8000L)
+            .maxTokens(if (g != null) 1500L else if (isHaiku(model)) 1500L else 8000L)
             // Stable instructions + memories first, so they can be served from the prompt cache.
             .system(systemPrompt(persona, memories, userName, language))
-            .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
+        // Extras only Anthropic's own API is sure to understand (a gateway may reject them).
+        if (g == null) builder.outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
         // Haiku 5.5 may switch thinking off (at effort high or below): chat doesn't need it,
         // and it saves most of the output tokens.
-        if (isHaiku(model)) builder.thinking(BetaThinkingConfigDisabled.builder().build())
+        if (g == null && isHaiku(model)) builder.thinking(BetaThinkingConfigDisabled.builder().build())
         // If a safety check declines a reply, let the server retry on a fallback model.
         // (Haiku 5.5 has no server-side fallback, so it must not get this parameter.)
-        if (supportsFallback(model)) {
+        if (g == null && supportsFallback(model)) {
             builder.addBeta("server-side-fallback-2026-07-01").fallbacksDefault()
         }
 
@@ -143,19 +174,25 @@ class MarinBrain {
 
     /** Sends a tiny request to check the key; returns null when it works, else what is wrong. */
     fun testKey(apiKey: String, model: String): String? {
-        if (apiKey.isBlank()) return "Key খালি · The key is empty."
-        if (!apiKey.startsWith("sk-ant-")) return "এটা Claude API key মনে হচ্ছে না (sk-ant- দিয়ে শুরু হয়) · This doesn't look like a Claude key (it starts with sk-ant-)."
+        val g = gateway
+        if (g != null) {
+            if (g.baseUrl.isBlank() || g.key.isBlank()) return "গেটওয়ের লিংক আর key দুটোই দিন · Enter the gateway URL and key."
+        } else {
+            if (apiKey.isBlank()) return "Key খালি · The key is empty."
+            if (!apiKey.startsWith("sk-ant-")) return "এটা Claude API key মনে হচ্ছে না (sk-ant- দিয়ে শুরু হয়) · This doesn't look like a Claude key (it starts with sk-ant-)."
+        }
+        val m = if (g != null && g.model.isNotBlank()) g.model else model
         return try {
-            val params = MessageCreateParams.builder()
-                .model(model)
+            val p = MessageCreateParams.builder()
+                .model(m)
                 .maxTokens(256L)
-                .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
                 .addUserMessage("Say hi in one word.")
-                .build()
-            clientFor(apiKey).beta().messages().create(params)
+            if (g == null) p.outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
+            clientFor(apiKey).beta().messages().create(p.build())
             null
         } catch (e: Exception) {
-            explain(e, model)
+            val msg = explain(e, m)
+            if (g != null) "গেটওয়ে (${g.baseUrl}): $msg" else msg
         }
     }
 

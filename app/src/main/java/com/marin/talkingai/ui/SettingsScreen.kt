@@ -101,6 +101,42 @@ fun SettingsScreen(vm: MarinViewModel) {
                 TextButton(onClick = { open("https://console.anthropic.com/settings/billing") }) { Text("Add credit (Billing) →") }
             }
 
+            Section("🌐 অন্য API গেটওয়ে · Other API gateway") {
+                SwitchRow("Claude key-এর বদলে গেটওয়ে ব্যবহার করো · Use a gateway instead of a Claude key", vm.useGateway) { vm.useGateway = it }
+                if (vm.useGateway) {
+                    Hint("যে সার্ভিস Claude (Anthropic Messages) API-এর মতো কাজ করে, তার লিংক ও key দিন — যেমন https://example.com/। অ্যাপ নিজে থেকে …/v1/messages-এ পাঠাবে।\n⚠️ এটা Anthropic-এর নিজের সার্ভিস নয়: আপনার সব কথা, নাম ও স্মৃতি ওই সার্ভিসের মাধ্যমে যাবে। যাকে বিশ্বাস করেন শুধু তাকেই ব্যবহার করুন।")
+                    OutlinedTextField(
+                        value = vm.gatewayUrl,
+                        onValueChange = { vm.gatewayUrl = it.trim() },
+                        label = { Text("Gateway base URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    SecretField(vm.gatewayKey, { vm.gatewayKey = it }, "Gateway API key")
+                    OutlinedButton(onClick = {
+                        clipboard.getText()?.text?.let { vm.gatewayKey = it.replace(Regex("\\s+"), "") }
+                    }) { Text("Paste key / পেস্ট") }
+                    Text("Key পাঠানোর ধরন · Auth scheme", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    RadioRow("x-api-key", !vm.gatewayBearer) { vm.gatewayBearer = false }
+                    RadioRow("Authorization: Bearer", vm.gatewayBearer) { vm.gatewayBearer = true }
+                    OutlinedTextField(
+                        value = vm.gatewayModel,
+                        onValueChange = { vm.gatewayModel = it.trim() },
+                        label = { Text("Model name (খালি = নিচের model)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(onClick = { vm.testApiKey() }, enabled = vm.keyTest != "") {
+                        Text(if (vm.keyTest == "") "Testing…" else "Test gateway / পরীক্ষা")
+                    }
+                    when (val r = vm.keyTest) {
+                        null, "" -> {}
+                        "ok" -> Text("✓ গেটওয়ে কাজ করছে! Saved. · The gateway works!", color = Color(0xFF8BE39A), fontWeight = FontWeight.Bold)
+                        else -> Text(r, color = Color(0xFFFFA4A4), fontSize = 13.sp, lineHeight = 18.sp)
+                    }
+                }
+            }
+
             Section("AI model · খরচ / cost") {
                 Prefs.MODELS.forEach { m ->
                     Row(Modifier.fillMaxWidth().clickable { vm.model = m.id }, verticalAlignment = Alignment.CenterVertically) {
