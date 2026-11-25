@@ -106,7 +106,7 @@ CHARACTERS = {
         "m4_3": M("m4", 2, [], (210, 427, 11, 4, 0, "draw", 0), (198, 338)),
         "m4_4": M("m4", 3, [(146, 297, 34, 28), (278, 296, 34, 28)], (212, 396, 11, 9, 0, "squash", 388), (212, 296), f=SMALL),
         "m4_5": M("m4", 4, [(146, 298, 34, 28), (279, 298, 34, 28)], (215, 398, 37, 21, 0, "squash", 377), (212, 298)),
-        "m4_6": M("m4", 5, [(130, 332, 32, 22), (272, 302, 32, 22)], (217, 406, 35, 6, -8, "draw", 0), (201, 317)),
+        "m4_6": M("m4", 5, [(130, 332, 32, 22), (272, 302, 32, 22)], (217, 406, 35, 6, -8, "draw", 0), (201, 317), talk=False),
         "m5_1": M("m5", 0, [(122, 262, 32, 27), (235, 262, 32, 27)], (175, 350, 10, 5, 0, "squash", 345), (178, 262), f=SMALL),
         "m5_2": M("m5", 1, [(117, 292, 32, 27), (230, 285, 32, 27)], (182, 380, 11, 6, 0, "squash", 374), (173, 288), f=SMALL),
         "m5_3": M("m5", 2, [(122, 335, 30, 18), (255, 327, 30, 18)], (200, 414, 27, 5, 0, "draw", 0), (188, 331)),
@@ -345,6 +345,73 @@ for char, poses in CHARACTERS.items():
         ys = list(np.convolve(np.pad(ys, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid"))
         entry["lips"] = (lx0, ly0, LW, LH)
         entry["lineY"] = ys
+    elif p["mouth"] and p["mouth"][5] == "squash":
+        # Find the drawn open mouth exactly (outline, inside, teeth, lip shine) by colour:
+        # everything around the measured spot that isn't plain skin and touches the mouth.
+        cx, cy, rx, ry, rot, mode, top = p["mouth"]
+        bx0, bx1 = max(0, int(sc(cx - rx * 1.9 - 6))), min(W, int(sc(cx + rx * 1.9 + 6)))
+        by0, by1 = max(0, int(sc(cy - ry * 2.0 - 6))), min(H, int(sc(cy + ry * 2.4 + 8)))
+        box = arr[by0:by1, bx0:bx1]
+        lab = cv2.cvtColor(box, cv2.COLOR_RGB2LAB).astype(np.float32)
+        # skin colour: a ring just around the mouth (cheeks / chin), not the box edge
+        def ell(sx, sy):
+            e_ = Image.new("L", (bx1 - bx0, by1 - by0), 0)
+            ImageDraw.Draw(e_).polygon([(x - bx0, y - by0) for x, y in ellipse_pts(sc(cx), sc(cy), sc(rx) * sx, sc(ry) * sy, rot)], fill=1)
+            return np.array(e_).astype(bool)
+        ringm = ell(1.55, 1.9) & ~ell(1.25, 1.45)
+        bhsv = cv2.cvtColor(box, cv2.COLOR_RGB2HSV).astype(int)
+        skinlike = ringm & (bhsv[..., 2] > 150) & (bhsv[..., 1] > 20) & (bhsv[..., 1] < 120)
+        sample = lab[skinlike] if skinlike.sum() > 30 else lab[ringm]
+        skin = np.median(sample, axis=0)
+        dist = np.sqrt(((lab - skin) ** 2).sum(-1))
+        mk = ((dist > 14) & ell(1.5, 1.8)).astype(np.uint8)
+        mk = cv2.morphologyEx(mk, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (odd(3 * R), odd(3 * R))))
+        ncomp, labels, stats, _ = cv2.connectedComponentsWithStats(mk)
+        ccx, ccy = int(sc(cx)) - bx0, int(sc(cy)) - by0
+        lbl = labels[ccy, ccx]
+        if lbl == 0:  # centre fell on a highlight: take the nearest mouth component
+            ys_, xs_ = np.nonzero(labels)
+            k = np.argmin((ys_ - ccy) ** 2 + (xs_ - ccx) ** 2)
+            lbl = labels[ys_[k], xs_[k]]
+        main = labels == lbl
+        x0m, y0m, wm, hm_, _ = stats[lbl]
+        keep = main.copy()
+        # bits of the lower lip (shine, shadow) just under / inside the mouth's width
+        for j in range(1, ncomp):
+            if j == lbl:
+                continue
+            x0j, y0j, wj, hj, aj = stats[j]
+            if x0j >= x0m - 2 and x0j + wj <= x0m + wm + 2 and y0j >= y0m and y0j <= y0m + hm_ + sc(ry) * 0.7 and hj < hm_:
+                keep |= labels == j
+        # fill holes (teeth / tongue highlights inside)
+        inv = (~keep).astype(np.uint8)
+        ff = inv.copy()
+        cv2.floodFill(ff, None, (0, 0), 2)
+        keep = keep | (ff == 1)
+        full = np.zeros((H, W), np.uint8)
+        full[by0:by1, bx0:bx1] = keep.astype(np.uint8) * 255
+        mm = Image.fromarray(cv2.dilate(full, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (odd(5 * R), odd(5 * R)))))
+        mma = np.array(mm)
+        ring = cv2.dilate(mma, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (odd(31 * R), odd(31 * R))))
+        res = cv2.GaussianBlur(skin_fill(arr, mma, ring), (0, 0), 2.5 * R)
+        clean = Image.fromarray(res).convert("RGBA")
+        clean.putalpha(mm.filter(ImageFilter.MaxFilter(odd(5 * R))).filter(ImageFilter.GaussianBlur(2.5 * R)))
+        bxc = crop_box(clean)
+        clean.crop(bxc).save(f"{out}/pose_{char}_{name}_clean.png", optimize=True)
+        entry["clean"] = bxc[:2]
+        # The mouth closes towards its widest row (where the corners are).
+        rows_w = keep.sum(axis=1)
+        pivot = by0 + int(np.argmax(rows_w))
+        entry["mouth"] = (bx0 + x0m + wm / 2.0, sc(cy), rot, mode, float(pivot))
+        cut = im.convert("RGBA")
+        cm = cv2.dilate(full, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (odd(2 * R), odd(2 * R))))
+        cut.putalpha(Image.fromarray(cm).filter(ImageFilter.GaussianBlur(1.0 * R)))
+        bx2 = crop_box(cut)
+        cut.crop(bx2).save(f"{out}/pose_{char}_{name}_mouth.png", optimize=True)
+        entry["cut"] = bx2[:2]
+        if prev:
+            pv = im.convert("RGBA"); pv.alpha_composite(clean)
+            previews.append((name + "_clean", pv))
     elif p["mouth"]:
         cx, cy, rx, ry, rot, mode, top = p["mouth"]
         pts = ellipse_pts(sc(cx), sc(cy), sc(rx) * 1.15, sc(ry) * 1.25, rot)

@@ -43,7 +43,6 @@ private const val FACE_FRAC = 0.31f
 private const val FACE_Y = 0.34f
 /** Mouth opening while talking, in face units (same in every pose). */
 private const val MOUTH_OPEN_MAX = 0.13f
-private const val MOUTH_OPEN_REST = 0.03f
 private const val LIP_MESH_X = 24
 private const val LIP_MESH_Y = 12
 
@@ -385,9 +384,22 @@ private fun DrawScope.drawPose(p: PoseArt, an: Animator, am: Float, place: Place
     }
     val bottom = oy + h * s
     if (bottom < ch) {
-        drawImage(
-            p.image, srcOffset = IntOffset(0, ih - 2), srcSize = IntSize(iw, 2),
-            dstOffset = IntOffset(ox.toInt(), bottom.toInt() - 2), dstSize = IntSize(ceil(w * s).toInt() + 1, ceil(ch - bottom).toInt() + 4), alpha = am, colorFilter = an.composeFilter,
+        // Continue the picture downwards as a soft mirror of its last part, fading into
+        // the dark (no stretched-pixel stripes).
+        val band = ch - bottom
+        val srcH = min(ih / 4f, band / s).toInt().coerceAtLeast(2)
+        withTransform({
+            translate(ox, bottom)
+            scale(s, -s, Offset.Zero)
+        }) {
+            drawImage(
+                p.image, srcOffset = IntOffset(0, ih - srcH), srcSize = IntSize(iw, srcH),
+                dstOffset = IntOffset(0, -srcH), dstSize = IntSize(iw, srcH), alpha = am, colorFilter = an.composeFilter,
+            )
+        }
+        drawRect(
+            Brush.verticalGradient(listOf(Color(0xFF15100E).copy(alpha = 0f), Color(0xFF15100E).copy(alpha = 0.97f * am)), startY = bottom, endY = ch),
+            topLeft = Offset(0f, bottom), size = androidx.compose.ui.geometry.Size(cw, band + 1f),
         )
     }
 
@@ -475,9 +487,13 @@ private fun DrawScope.drawPose(p: PoseArt, an: Animator, am: Float, place: Place
                     // talking through a grin: keep the grin, just move it a little
                     sp.openMin + (1f - sp.openMin) * an.mouthOpen
                 } else {
-                    // Every pose opens to the same size for the same sound, whatever was drawn.
-                    val drawn = max(4f, cut.height * 0.8f)
-                    (e * (MOUTH_OPEN_REST + MOUTH_OPEN_MAX * an.mouthOpen) / drawn).coerceIn(0.08f, 2.2f)
+                    // Same sound → about the same opening in every pose, but each mouth stays
+                    // within what looks natural for how it was drawn (a laughing mouth never
+                    // shrinks to a slit, a small "o" never balloons).
+                    val drawn = max(4f, cut.height * 0.85f)
+                    val big = drawn > e * 0.12f
+                    val want = e * (0.045f + 0.16f * an.mouthOpen) / drawn
+                    if (big) want.coerceIn(0.3f, 1f) else want.coerceIn(0.6f, 1.5f)
                 }
                 val sx = 1f + 0.45f * max(0f, f - 1f) + 0.08f * (an.mouthWide - 0.4f)
                 withTransform({ scale(sx, f, Offset(sp.mouthX, sp.mouthTop)) }) {
