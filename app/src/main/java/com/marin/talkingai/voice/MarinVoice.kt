@@ -87,6 +87,21 @@ class MarinVoice(context: Context) {
     @Volatile private var filePlaybackBroken = false
     private var warnedMissingBangla = false
 
+    /**
+     * How loud she is coming out of the speaker right now (RMS / full scale, max over the
+     * last 250 ms), for telling her own echo apart from the user's voice.
+     */
+    fun outputLevel(): Float {
+        val t = track
+        val c = clip
+        if (t != null && c != null) {
+            val head = try { t.playbackHeadPosition } catch (e: Exception) { return 0f }
+            return c.loudnessBefore(head)
+        }
+        // Spoken directly by the phone engine: only an estimate from the mouth movement.
+        return if (phone.directSpeaking) mouth().first * 0.15f else 0f
+    }
+
     /** Current mouth opening (0..1) and width (0 = round, 1 = wide). Safe to call every frame. */
     fun mouth(): Pair<Float, Float> {
         val t = track

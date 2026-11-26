@@ -14,6 +14,10 @@ android {
         targetSdk = 35
         versionCode = 2
         versionName = "2.0"
+        // Phones are ARM; leaving out x86 keeps the on-device voice detector small.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     // A fixed signing key, so a newer APK installs over the old one
@@ -74,6 +78,9 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // On-device voice activity detection (Silero VAD model, MIT) — tells your voice from background sound
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 
     // Claude API (official Anthropic Java SDK)
     implementation("com.anthropic:anthropic-java:3.10.0")

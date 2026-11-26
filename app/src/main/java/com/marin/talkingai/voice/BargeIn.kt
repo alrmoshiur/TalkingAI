@@ -7,24 +7,29 @@ import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import kotlin.math.max
-import kotlin.math.sqrt
 
 /**
  * While she talks, keeps an ear open for *you*: if you start speaking over her,
- * she stops and listens (like a real conversation).
+ * she stops and listens (like a real conversation) — but background sound
+ * (TV, music, fan, traffic, a door) and her own voice coming back from the
+ * speaker do not stop her.
  *
- * Her own voice also reaches the microphone, so it learns how loud her echo is
- * compared with how loud she is speaking right now (echo cancellation helps on
- * phones that have it) and only reacts to sound clearly louder than that echo.
- * The last second of audio is handed over, so your first words aren't lost.
+ * - [SpeechDetector] decides whether the sound is someone talking at all.
+ * - Her own echo: it learns how much of her voice (her real output loudness,
+ *   [herLevel]) reaches the microphone, and only counts sound clearly louder than
+ *   that echo. The phone's echo canceller is used too where it exists.
+ * - It must be speech for about a quarter of a second before she stops.
+ * The last 1.2 s of audio is handed over, so your first words are not lost.
  */
 class BargeIn {
-    /** How loud she is speaking right now (0..1), e.g. her mouth opening. */
+    /** How loud she is coming out of the speaker right now (RMS / full scale). */
     var herLevel: () -> Float = { 0f }
     /** Called on the main thread with the audio heard so far (16 kHz mono). */
     var onInterrupt: ((ShortArray) -> Unit)? = null
     /** 0 = hard to interrupt … 1 = very easy. */
-    @Volatile var sensitivity = 0.6f
+    @Volatile var sensitivity = 0.5f
+    /** How loud your voice usually is (dBFS), or null; quieter voices (TV, others) don't interrupt her. */
+    @Volatile var userLevelDb: Double? = null
 
     private val ui = Handler(Looper.getMainLooper())
     @Volatile private var running = false
@@ -78,51 +83,58 @@ class BargeIn {
         } catch (_: Exception) {
             null
         }
+        val ns = try {
+            if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+                android.media.audiofx.NoiseSuppressor.create(r.audioSessionId)?.apply { enabled = true }
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+        val det = SpeechDetector(rate)
         val frame = ShortArray(rate / 50) // 20 ms
         val ringSize = rate * 12 / 10 // 1.2 s of audio before the interruption
         val ring = ShortArray(ringSize)
         var ringPos = 0
         var ringFull = false
         var frames = 0
-        var floor = 120.0
-        var echoGain = 0.0 // mic loudness per unit of her loudness
-        val herHistory = FloatArray(8) // last 160 ms (her sound reaches the mic a bit later)
-        var loudFrames = 0
+        var echoGain = 0.0 // mic loudness per unit of her output loudness
+        var evidence = 0f
         try {
             r.startRecording()
             while (running) {
                 val n = r.read(frame, 0, frame.size)
                 if (n <= 0) break
-                var sum = 0.0
-                for (i in 0 until n) sum += frame[i].toDouble() * frame[i]
-                val rms = sqrt(sum / n)
                 for (i in 0 until n) {
                     ring[ringPos] = frame[i]
                     ringPos = (ringPos + 1) % ringSize
                     if (ringPos == 0) ringFull = true
                 }
                 frames++
-                herHistory[frames % herHistory.size] = herLevel().coerceIn(0f, 1f)
-                val her = herHistory.max().toDouble()
+                val speech = det.process(frame, n)
+                val rms = det.lastRms
+                val her = herLevel().toDouble().coerceAtLeast(0.0)
+                val above = max(0.0, rms - det.noise)
 
-                // Room noise: learn from moments when she is silent.
-                if (her < 0.05) floor = if (rms < floor) floor * 0.9 + rms * 0.1 else floor * 0.995 + rms * 0.005
-                floor = floor.coerceIn(30.0, 3000.0)
-                // Her echo: learn mic/her ratio while she's clearly talking (slow to rise,
-                // so a few frames of you talking don't teach it that you are "echo").
-                if (her > 0.3) {
-                    val ratio = max(0.0, rms - floor) / her
-                    echoGain = if (ratio < echoGain) echoGain * 0.97 + ratio * 0.03 else echoGain * 0.992 + ratio * 0.008
+                // Learn her echo while she's clearly talking. It rises only slowly, so a few
+                // frames of *you* talking over her don't teach it that you are "echo".
+                if (her > 0.01) {
+                    val ratio = above / her
+                    echoGain = if (ratio < echoGain) echoGain * 0.96 + ratio * 0.04 else echoGain * 0.993 + ratio * 0.007
                 }
-                if (frames < 40) continue // first 0.8 s: only learn
+                if (frames < 35) continue // first 0.7 s: only learn
 
-                val k = 1.0 - 0.5 * sensitivity // 1.0 (hard) … 0.5 (easy)
-                val expected = floor + echoGain * her
-                val loud = rms > max(floor * (2.2 + 2.0 * k), expected * (1.6 + 1.6 * k)) && rms > 260.0 * k + 120.0
-                // ~0.25 s of clear voice (short gaps between syllables are fine).
-                loudFrames = if (loud) loudFrames + 1 else max(0, loudFrames - 1)
-                if (loudFrames >= 13) {
-                    // You are talking: hand over what was heard and let her stop.
+                val k = 1.0 - sensitivity.coerceIn(0f, 1f) // 1 = hard … 0 = easy
+                val expectedEcho = echoGain * her
+                // You: speech-like, clearly louder than her echo, and clearly above the room.
+                val louderThanEcho = above > expectedEcho * (1.7 + 1.6 * k) + det.noise * 0.3
+                val aboveRoom = det.snrDb > 9.0 + 7.0 * k
+                val db = 20.0 * kotlin.math.log10(max(rms, 1.0) / 32768.0)
+                val near = userLevelDb
+                val close = near == null || db > near - (CloudEars.NEAR_MARGIN_DB - 3.0)
+                val you = speech > (0.5f + 0.2f * k.toFloat()) && louderThanEcho && aboveRoom && close
+                // Evidence builds up while you talk and fades in pauses (between syllables is fine).
+                evidence = if (you) evidence + 1f else max(0f, evidence - 0.6f)
+                if (evidence >= 12f + 6f * k.toFloat()) { // ~0.25–0.4 s of your voice
                     val count = if (ringFull) ringSize else ringPos
                     val audio = ShortArray(count)
                     if (ringFull) {
@@ -132,23 +144,23 @@ class BargeIn {
                         System.arraycopy(ring, 0, audio, 0, count)
                     }
                     running = false
-                    try { r.stop() } catch (_: Exception) {}
-                    try { aec?.release() } catch (_: Exception) {}
-                    r.release()
-                    rec = null
+                    release(r, aec, ns)
                     ui.post { onInterrupt?.invoke(audio) }
                     return
                 }
             }
         } catch (_: Exception) {
         } finally {
-            if (rec != null) {
-                try { r.stop() } catch (_: Exception) {}
-                try { aec?.release() } catch (_: Exception) {}
-                try { r.release() } catch (_: Exception) {}
-                rec = null
-            }
+            if (rec != null) release(r, aec, ns)
             running = false
         }
+    }
+
+    private fun release(r: AudioRecord, aec: android.media.audiofx.AudioEffect?, ns: android.media.audiofx.AudioEffect?) {
+        try { r.stop() } catch (_: Exception) {}
+        try { aec?.release() } catch (_: Exception) {}
+        try { ns?.release() } catch (_: Exception) {}
+        try { r.release() } catch (_: Exception) {}
+        rec = null
     }
 }

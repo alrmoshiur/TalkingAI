@@ -49,6 +49,16 @@ class CloudEars {
     val ready: Boolean get() = key.isNotBlank() && region.isNotBlank()
 
     /**
+     * How loud *your* voice usually is at the microphone (dBFS), learned from your
+     * earlier sentences; null = not known yet. Voices much quieter than this (a TV,
+     * people further away) are not taken as you talking.
+     */
+    @Volatile var userLevelDb: Double? = null
+    /** Loudness of your voice in the last recording (dBFS), for learning [userLevelDb]. */
+    @Volatile var lastLevelDb: Double? = null
+        private set
+
+    /**
      * Starts listening. [preroll] = audio already heard (when you started talking
      * over her), so your first words are kept.
      */
@@ -127,54 +137,44 @@ class CloudEars {
         } catch (_: Exception) {
             null
         }
+        val det = SpeechDetector(rate)
         val frame = ShortArray(rate / 50) // 20 ms
         val out = ShortArray(rate * MAX_SECONDS)
         var len = 0
-        var floor = Double.MAX_VALUE
         var peak = 0.0
         var frames = 0
-        var speechFrames = 0
         var started = false
-        var quiet = 0
-        var smooth = 0.0 // loudness smoothed over ~60 ms
-        var speechLevel = 0.0 // how loud *your* voice is in this recording
-        var spokenFrames = 0
+        var startEvidence = 0f
+        var speechFrames = 0 // frames that really sounded like speech
+        var sinceSpeech = 0 // frames since the last speech-like frame
+        val levels = ArrayList<Double>()
+        val near = userLevelDb
         if (preroll != null && preroll.isNotEmpty()) {
-            // Continue an utterance that already began.
+            // Continue an utterance that already began (you talked over her).
             val m = minOf(preroll.size, out.size)
             System.arraycopy(preroll, preroll.size - m, out, 0, m)
             len = m
             started = true
-            var quietest = Double.MAX_VALUE
+            speechFrames = 15
+            // let the detector learn the room from what was heard
             var i = 0
-            while (i + 320 <= m) {
-                var s2 = 0.0
-                for (j in i until i + 320) s2 += out[j].toDouble() * out[j]
-                val r = sqrt(s2 / 320)
-                if (r > peak) peak = r
-                quietest = minOf(quietest, r)
-                i += 320
+            val f2 = ShortArray(rate / 50)
+            while (i + f2.size <= m) {
+                System.arraycopy(out, i, f2, 0, f2.size)
+                det.process(f2)
+                if (det.lastRms > peak) peak = det.lastRms
+                i += f2.size
             }
-            floor = quietest.coerceIn(20.0, 600.0)
-            speechLevel = peak * 0.5
-            frames = 20
         }
         try {
             rec.startRecording()
             while (true) {
                 val n = rec.read(frame, 0, frame.size)
                 if (n <= 0) break
-                var sum = 0.0
-                for (i in 0 until n) sum += frame[i].toDouble() * frame[i]
-                val rms = sqrt(sum / n)
                 frames++
-                // Background noise: the quietest moments of the first 400 ms, then kept
-                // up to date (falls fast, rises slowly) so a fan or TV doesn't fool it.
-                if (frames <= 20) floor = minOf(floor, max(rms, 18.0))
-                else floor = if (rms < floor) floor * 0.85 + rms * 0.15 else minOf(floor * 1.003 + 0.2, floor * 0.995 + rms * 0.005 + 0.2)
+                val sp = det.process(frame, n)
+                val rms = det.lastRms
                 if (rms > peak) peak = rms
-                smooth = if (frames == 1) rms else smooth * 0.65 + rms * 0.35
-                val threshold = max(floor * 2.0, 120.0)
                 val level = (rms / 4000.0).toFloat().coerceIn(0f, 1f)
                 if (frames % 2 == 0) ui.post { onLevel?.invoke(level) }
 
@@ -182,28 +182,36 @@ class CloudEars {
                     System.arraycopy(frame, 0, out, len, n)
                     len += n
                 }
+                val db = 20.0 * kotlin.math.log10(kotlin.math.max(rms, 1.0) / 32768.0)
+                val close = near == null || db > near - NEAR_MARGIN_DB
+                val isSpeech = sp > SPEECH_SCORE && det.snrDb > START_SNR_DB && close
                 if (!started) {
-                    speechFrames = if (rms > threshold) speechFrames + 1 else 0
-                    if (speechFrames >= 3) started = true
-                    // Keep only the last 0.5 s before speech starts.
-                    val keep = rate / 2
+                    // Start only on real speech (background noise, music or a bang don't count).
+                    startEvidence = if (isSpeech) startEvidence + 1f else max(0f, startEvidence - 0.5f)
+                    if (startEvidence >= START_FRAMES) {
+                        started = true
+                        speechFrames = startEvidence.toInt()
+                        sinceSpeech = 0
+                    }
+                    // Keep only the last 0.6 s before speech starts.
+                    val keep = rate * 6 / 10
                     if (!started && len > keep * 2) {
                         System.arraycopy(out, len - keep, out, 0, keep)
                         len = keep
                     }
                     if (!started && frames > NO_SPEECH_FRAMES) break
                 } else {
-                    // Done as soon as your voice has stopped for a moment. "Quiet" is judged
-                    // against how loud *you* were (your voice is much louder than the room),
-                    // and a single click or distant sound doesn't restart the wait.
-                    if (smooth > threshold) {
-                        speechLevel = if (speechLevel == 0.0) smooth else speechLevel * 0.92 + smooth * 0.08
-                        spokenFrames++
+                    // Done as soon as you stop speaking. Background sound isn't speech, so a
+                    // fan, TV in the distance or traffic doesn't keep her listening.
+                    if (sp > END_SCORE && det.snrDb > END_SNR_DB && close) {
+                        speechFrames++
+                        sinceSpeech = 0
+                        if (sp > SPEECH_SCORE) levels.add(db)
+                    } else {
+                        sinceSpeech++
                     }
-                    val quietLevel = max(floor * 1.8, speechLevel * 0.24)
-                    quiet = if (smooth < quietLevel) quiet + 1 else max(0, quiet - 4)
-                    val needed = if (spokenFrames < 25) END_SILENCE_FRAMES + 10 else END_SILENCE_FRAMES
-                    if (quiet >= needed) break
+                    val needed = if (speechFrames < 25) END_SILENCE_FRAMES + 8 else END_SILENCE_FRAMES
+                    if (sinceSpeech >= needed) break
                 }
                 if (finishNow || len >= out.size || !currentActive()) break
             }
@@ -213,8 +221,10 @@ class CloudEars {
             rec.release()
             ui.post { onLevel?.invoke(0f) }
         }
-        // Even if the start wasn't detected, send it when something loud enough was heard.
-        if (!started && !finishNow && peak < 300.0) return null
+        lastLevelDb = if (levels.size >= 10) levels.sorted()[levels.size / 2] else null
+        // Too little real speech (a cough, a word from the TV): nothing to send.
+        if (!finishNow && speechFrames < MIN_SPEECH_FRAMES) return null
+        if (finishNow && len < rate / 4) return null
         return normalise(out.copyOf(len), peak)
     }
 
@@ -284,6 +294,14 @@ class CloudEars {
         const val SAMPLE_RATE = 16000
         private const val MAX_SECONDS = 20
         private const val NO_SPEECH_FRAMES = 400 // 8 s with nobody speaking
-        private const val END_SILENCE_FRAMES = 38 // ~0.75 s pause = done talking
+        private const val END_SILENCE_FRAMES = 36 // ~0.7 s without speech = done talking
+        private const val SPEECH_SCORE = 0.55f
+        /** A voice this much quieter than yours is treated as background (TV, other people). */
+        const val NEAR_MARGIN_DB = 12.0
+        private const val END_SCORE = 0.35f
+        private const val START_SNR_DB = 8.0
+        private const val END_SNR_DB = 5.0
+        private const val START_FRAMES = 5f // ~0.1 s of clear speech to start
+        private const val MIN_SPEECH_FRAMES = 12 // at least ~0.25 s of speech in total
     }
 }

@@ -69,6 +69,21 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("barge_in", true)
         set(v) = sp.edit().putBoolean("barge_in", v).apply()
 
+    /** How easily talking over her stops her (0 = hard … 1 = very easy). */
+    var bargeSensitivity: Float
+        get() = sp.getFloat("barge_sensitivity", 0.5f)
+        set(v) = sp.edit().putFloat("barge_sensitivity", v).apply()
+
+    /** Only a voice close to the phone counts as you (TV / other people are ignored). */
+    var nearVoiceOnly: Boolean
+        get() = sp.getBoolean("near_voice_only", true)
+        set(v) = sp.edit().putBoolean("near_voice_only", v).apply()
+
+    /** How loud the user's voice usually is at the mic, dBFS (NaN = not learned yet). */
+    var voiceLevelDb: Float
+        get() = sp.getFloat("voice_level_db", Float.NaN)
+        set(v) = sp.edit().putFloat("voice_level_db", v).apply()
+
     /** How visible the on-screen buttons are (0.15 … 1). */
     var controlsAlpha: Float
         get() = sp.getFloat("controls_alpha", 1f)

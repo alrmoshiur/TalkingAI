@@ -89,6 +89,8 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     var autoListen by mutableStateOf(prefs.autoListen)
     /** Talking over her makes her stop and listen. */
     var bargeIn by mutableStateOf(prefs.bargeIn)
+    var bargeSensitivity by mutableStateOf(prefs.bargeSensitivity)
+    var nearVoiceOnly by mutableStateOf(prefs.nearVoiceOnly)
     var controlsAlpha by mutableStateOf(prefs.controlsAlpha)
     var controlsHidden by mutableStateOf(prefs.controlsHidden)
         private set
@@ -125,12 +127,14 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        // The on-device voice detector (tells your voice from background sound).
+        com.marin.talkingai.voice.SileroVad.install(app)
         applyGateway()
         messages.addAll(store.loadMessages(character.id))
         memories.addAll(store.loadMemories())
         applyVoiceSettings()
 
-        barge.herLevel = { voice.mouth().first }
+        barge.herLevel = { voice.outputLevel() }
         barge.onInterrupt = { audio -> onBargeIn(audio) }
         voice.onSpeakingChanged = { speaking ->
             if (speaking) {
@@ -164,6 +168,8 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         val onResult: (String) -> Unit = { text ->
             micLevel = 0f
             listenErrors = 0
+            // Learn how loud your voice is, so background voices can be told apart.
+            if (usingCloudEars) cloudEars.lastLevelDb?.let { learnVoiceLevel(it) }
             if (transcribing) {
                 transcribing = false
                 if (phase == Phase.THINKING) phase = Phase.IDLE
@@ -1054,6 +1060,8 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         prefs.micLanguage = micLanguage
         prefs.autoListen = autoListen
         prefs.bargeIn = bargeIn
+        prefs.bargeSensitivity = bargeSensitivity
+        prefs.nearVoiceOnly = nearVoiceOnly
         prefs.showSubtitles = showSubtitles
         prefs.pitch = pitch
         prefs.speechRate = speechRate
@@ -1124,6 +1132,30 @@ class MarinViewModel(app: Application) : AndroidViewModel(app) {
         voice.allowCartesia = source == "auto" || source == "cartesia"
         cloudEars.key = voice.azure.key
         cloudEars.region = voice.azure.region
+        applyListening()
+    }
+
+    private fun applyListening() {
+        val lv = prefs.voiceLevelDb
+        val level = if (prefs.nearVoiceOnly && !lv.isNaN()) lv.toDouble() else null
+        cloudEars.userLevelDb = level
+        barge.userLevelDb = level
+        barge.sensitivity = prefs.bargeSensitivity
+    }
+
+    private fun learnVoiceLevel(db: Double) {
+        if (db < -70 || db > -3) return
+        val old = prefs.voiceLevelDb
+        val next = if (old.isNaN()) db else old * 0.75 + db * 0.25
+        prefs.voiceLevelDb = next.toFloat()
+        applyListening()
+    }
+
+    /** Forget the learned voice level (e.g. after changing phone position or room). */
+    fun resetVoiceLevel() {
+        prefs.voiceLevelDb = Float.NaN
+        applyListening()
+        showNotice("কণ্ঠের মাত্রা নতুন করে শিখবে · She'll learn your voice level again")
     }
 
     override fun onCleared() {

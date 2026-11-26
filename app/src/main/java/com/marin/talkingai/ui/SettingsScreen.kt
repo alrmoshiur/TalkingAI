@@ -377,6 +377,13 @@ fun SettingsScreen(vm: MarinViewModel) {
             Section("Talking") {
                 SwitchRow("🎧 হ্যান্ড-ফ্রি: বোতাম ছাড়াই সবসময় শুনবে · Hands-free: always listening, no button", vm.autoListen) { vm.autoListen = it }
                 SwitchRow("✋ ওর কথার মাঝে আপনি বললে থেমে শুনবে · Talk over her to interrupt", vm.bargeIn) { vm.bargeIn = it }
+                if (vm.bargeIn) {
+                    Text("থামানোর সংবেদনশীলতা · Interrupt sensitivity: ${(vm.bargeSensitivity * 100).toInt()}%", fontSize = 14.sp)
+                    Slider(value = vm.bargeSensitivity, onValueChange = { vm.bargeSensitivity = it }, valueRange = 0f..1f)
+                    Hint("কম = শুধু স্পষ্ট ও জোরে কথায় থামবে, বেশি = আস্তে বললেও থামবে।")
+                }
+                SwitchRow("🔇 শুধু কাছের কণ্ঠ শুনবে (TV/অন্যদের কথা উপেক্ষা) · Only my close voice", vm.nearVoiceOnly) { vm.nearVoiceOnly = it }
+                TextButton(onClick = { vm.resetVoiceLevel() }) { Text("কণ্ঠের মাত্রা আবার শেখাও · Re-learn my voice level") }
                 Hint("হ্যান্ড-ফ্রি চালু থাকলে অ্যাপ খোলা অবস্থায় মাইক নিজে থেকেই শোনে; চুপ থাকলে কোনো ইন্টারনেট/ক্রেডিট খরচ হয় না। ভুল করে থেমে গেলে (টিভি/গানের শব্দে) এটা বন্ধ করুন বা হেডফোন ব্যবহার করুন।")
                 SwitchRow("Use Google voice-typing window for the mic (if she can't hear you)", vm.useDialogMic) { vm.useDialogMic = it }
                 SwitchRow("Show subtitles of what she says", vm.showSubtitles) { vm.showSubtitles = it }

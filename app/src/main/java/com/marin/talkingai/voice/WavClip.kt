@@ -18,7 +18,20 @@ class WavClip(
     val channels: Int,
     val open: FloatArray,
     val wide: FloatArray,
+    /** Real loudness (RMS / full scale) every 10 ms, so her own echo can be recognised. */
+    val loud: FloatArray = FloatArray(0),
 ) {
+    /** Her loudness over the last [backMs] before [frame] (her sound reaches the mic a bit later). */
+    fun loudnessBefore(frame: Int, backMs: Int = 250): Float {
+        if (loud.isEmpty()) return 0f
+        val i = (frame.toLong() * STEPS_PER_SECOND / sampleRate).toInt()
+        val from = (i - backMs * STEPS_PER_SECOND / 1000).coerceAtLeast(0)
+        val to = i.coerceAtMost(loud.lastIndex)
+        var m = 0f
+        for (k in from..to) if (loud[k] > m) m = loud[k]
+        return m
+    }
+
     val frames: Int get() = pcm.size / channels
 
     /** True when the engine produced (almost) nothing audible. */
@@ -113,7 +126,8 @@ class WavClip(
             // Light smoothing so the mouth doesn't jitter.
             val sOpen = smooth(open)
             val sWide = smooth(smooth(wide))
-            return WavClip(text, pcm, rate, channels, sOpen, sWide)
+            val loud = FloatArray(n) { i -> (rms[i] / 32768f).coerceIn(0f, 1f) }
+            return WavClip(text, pcm, rate, channels, sOpen, sWide, loud)
         }
 
         private fun smooth(a: FloatArray): FloatArray = FloatArray(a.size) { i ->
