@@ -99,6 +99,8 @@ class BargeIn {
         var frames = 0
         var echoGain = 0.0 // mic loudness per unit of her output loudness
         var evidence = 0f
+        var herFrames = 0 // frames heard while she was talking (for learning her echo)
+        var baseDb = Double.NaN // what the mic hears while it isn't you: her echo + the room
         try {
             r.startRecording()
             while (running) {
@@ -114,24 +116,34 @@ class BargeIn {
                 val rms = det.lastRms
                 val her = herLevel().toDouble().coerceAtLeast(0.0)
                 val above = max(0.0, rms - det.noise)
-
-                // Learn her echo while she's clearly talking. It rises only slowly, so a few
-                // frames of *you* talking over her don't teach it that you are "echo".
-                if (her > 0.01) {
-                    val ratio = above / her
-                    echoGain = if (ratio < echoGain) echoGain * 0.96 + ratio * 0.04 else echoGain * 0.993 + ratio * 0.007
-                }
-                if (frames < 35) continue // first 0.7 s: only learn
+                val db = 20.0 * kotlin.math.log10(max(rms, 1.0) / 32768.0)
 
                 val k = 1.0 - sensitivity.coerceIn(0f, 1f) // 1 = hard … 0 = easy
                 val expectedEcho = echoGain * her
-                // You: speech-like, clearly louder than her echo, and clearly above the room.
+                // You: speech, clearly louder than her echo, clearly above the room,
+                // close to the phone, and louder than what the mic hears while she talks.
                 val louderThanEcho = above > expectedEcho * (1.7 + 1.6 * k) + det.noise * 0.3
                 val aboveRoom = det.snrDb > 9.0 + 7.0 * k
-                val db = 20.0 * kotlin.math.log10(max(rms, 1.0) / 32768.0)
                 val near = userLevelDb
                 val close = near == null || db > near - (CloudEars.NEAR_MARGIN_DB - 3.0)
-                val you = speech > (0.5f + 0.2f * k.toFloat()) && louderThanEcho && aboveRoom && close
+                val candidate = speech > (0.5f + 0.2f * k.toFloat()) && louderThanEcho && aboveRoom && close
+                val aboveBase = baseDb.isNaN() || db > baseDb + 3.0 + 3.0 * k
+                val you = candidate && aboveBase
+
+                // Learn only from moments that are clearly not you: how much of her voice
+                // reaches the mic (fast at first, then slowly), and the usual level.
+                if (!candidate) {
+                    if (her > 0.01) {
+                        herFrames++
+                        val up = if (herFrames < 75) 0.03 else 0.008
+                        val ratio = above / her
+                        echoGain = if (ratio < echoGain) echoGain * 0.96 + ratio * 0.04 else echoGain * (1 - up) + ratio * up
+                    }
+                    baseDb = if (baseDb.isNaN()) db else if (db > baseDb) baseDb * 0.9 + db * 0.1 else baseDb * 0.99 + db * 0.01
+                }
+                // first 0.7 s, and her first second of speech: only learn
+                if (frames < 35 || (herFrames < 50 && frames < 150)) continue
+
                 // Evidence builds up while you talk and fades in pauses (between syllables is fine).
                 evidence = if (you) evidence + 1f else max(0f, evidence - 0.6f)
                 if (evidence >= 12f + 6f * k.toFloat()) { // ~0.25–0.4 s of your voice
